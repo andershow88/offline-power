@@ -1,0 +1,29 @@
+HOW TO USE THESE FILES ON THE WINDOWS PC
+=========================================
+
+This folder contains the Offline Document Power project, split into 3 pieces
+(the USB stick's FAT32 format cannot hold one 9.7 GB file).
+
+Step 1 - Copy this whole folder ("OfflineDocumentPower") from the USB
+         to the Windows Desktop. Wait until copying fully finishes (~10 GB).
+
+Step 2 - Open the copied folder on the Desktop in File Explorer.
+         Click into the ADDRESS BAR at the top, type:  cmd
+         and press Enter. A black window opens, already in the right folder.
+
+Step 3 - Copy this line into the black window and press Enter:
+
+copy /b ODP.zip.part-aa + ODP.zip.part-ab + ODP.zip.part-ac OfflineDocumentPower-Windows-Build.zip
+
+         This joins the 3 pieces back into one zip (takes a minute).
+
+Step 4 - Right-click the new "OfflineDocumentPower-Windows-Build.zip"
+         -> Extract All... -> extract to the Desktop.
+
+Step 5 - Inside the extracted "offlinedocumentpower" folder, open
+         WINDOWS-BUILD.md and follow it from Part 2 (install Node.js,
+         npm install, npm run dist:win).
+
+A copy of WINDOWS-BUILD.md is also in this folder so you can read it
+before extracting. The 3 part files and the zip can be deleted from the
+Desktop after extraction.

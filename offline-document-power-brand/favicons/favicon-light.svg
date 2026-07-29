@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Offline Document Power">
+
+<path d="M15 4H37L56 23V45C56 51 51 56 45 56H29L18 64V56H15C9 56 4 51 4 45V15C4 9 9 4 15 4Z" fill="#18181B"/>
+<path d="M37 4L56 23H47C41 23 37 19 37 13Z" fill="#FAFAFA"/>
+<rect x="14" y="22" width="17" height="5" rx="2.5" fill="#FAFAFA"/>
+<rect x="14" y="32" width="14" height="5" rx="2.5" fill="#FAFAFA"/>
+<path d="M43 29C44 36 47 39 54 40C47 41 44 44 43 51C42 44 39 41 32 40C39 39 42 36 43 29Z" fill="#10B981"/>
+</svg>

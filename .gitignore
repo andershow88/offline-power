@@ -1,0 +1,19 @@
+node_modules/
+dist/
+dist-electron/
+dist-release/
+data/
+models/
+*.log
+.DS_Store
+
+# Ausgelieferte Windows-Version & lokale Experimente (riesige Binärdateien)
+windows/
+TEST_OFF/
+*.gguf
+*.zip
+*.dmg
+
+# Persönliche Dateien — gehören niemals ins Repository
+*.pdf
+Screenshot*.png

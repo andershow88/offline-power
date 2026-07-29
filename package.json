@@ -1,0 +1,51 @@
+{
+  "name": "offlinedocumentpower",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "main": "dist-electron/main.cjs",
+  "scripts": {
+    "dev": "concurrently -k \"npm:dev:server\" \"npm:dev:web\"",
+    "dev:web": "vite",
+    "dev:server": "tsx watch server/main.ts",
+    "typecheck": "tsc --noEmit",
+    "build": "vite build",
+    "build:main": "node scripts/build-main.mjs",
+    "serve": "tsx server/main.ts",
+    "start": "npm run build && npm run serve",
+    "app:build": "npm run build && npm run build:main",
+    "app": "npm run app:build && electron .",
+    "dist:mac": "npm run app:build && electron-builder --mac",
+    "dist:win": "npm run app:build && electron-builder --win",
+    "test": "node --import tsx --test tests/*.test.ts"
+  },
+  "dependencies": {
+    "express": "^4.22.2",
+    "mammoth": "^1.12.0",
+    "node-llama-cpp": "^3.19.1",
+    "unpdf": "^1.8.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/typography": "^0.5.20",
+    "@tailwindcss/vite": "^4.3.3",
+    "@types/express": "^4.17.25",
+    "@types/node": "^26.1.1",
+    "@types/react": "^19.2.17",
+    "@types/react-dom": "^19.2.3",
+    "@vitejs/plugin-react": "^6.0.4",
+    "concurrently": "^10.0.4",
+    "electron": "^43.2.0",
+    "electron-builder": "^26.15.3",
+    "esbuild": "^0.28.1",
+    "lucide-react": "^1.27.0",
+    "react": "^19.2.8",
+    "react-dom": "^19.2.8",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1",
+    "tailwindcss": "^4.3.3",
+    "tsx": "^4.23.1",
+    "typescript": "^7.0.2",
+    "vite": "^8.1.5"
+  },
+  "author": "Anderson Büttenbender"
+}

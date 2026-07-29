@@ -1,0 +1,40 @@
+appId: com.andersonbuettenbender.offlinedocumentpower
+productName: Offline Document Power
+copyright: "Copyright © 2026 Offline Document Power\nAnderson Büttenbender"
+directories:
+  output: dist-release
+files:
+  - dist/**
+  - dist-electron/**
+  - help/**
+  - build/icon.ico # Windows window icon, read at runtime
+  - package.json
+asarUnpack:
+  - "**/node_modules/node-llama-cpp/**"
+  - "**/node_modules/@node-llama-cpp/**"
+# Ships every .gguf under models/ INCLUDING models/embeddings/ (semantic search).
+extraResources:
+  - from: models
+    to: models
+    filter:
+      - "**/*.gguf"
+npmRebuild: false
+mac:
+  target:
+    - target: dmg
+      arch:
+        - arm64
+  category: public.app-category.productivity
+  identity: null
+  icon: build/icon.icns
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: build/icon.ico
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico

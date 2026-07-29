@@ -1,0 +1,120 @@
+import type { AppState, Chat, Folder, Health, LoadedModel, Settings, Source } from '../../shared/types'
+
+const JSON_H = { 'content-type': 'application/json' }
+
+async function jsonOrError<T>(r: Response): Promise<T> {
+  if (r.status === 204) return undefined as T
+  let body: unknown = null
+  try {
+    body = await r.json()
+  } catch {
+    /* non-JSON response */
+  }
+  if (!r.ok) {
+    const message = (body as { error?: string } | null)?.error ?? `Request failed (${r.status})`
+    throw new Error(message)
+  }
+  return body as T
+}
+
+export const api = {
+  state: (): Promise<AppState> => fetch('/api/state').then((r) => jsonOrError<AppState>(r)),
+
+  health: (): Promise<Health> => fetch('/api/health').then((r) => jsonOrError<Health>(r)),
+
+  warmup: (): Promise<void> =>
+    fetch('/api/warmup', { method: 'POST' })
+      .then(() => undefined)
+      .catch(() => undefined),
+
+  setModel: (model: string): Promise<{ settings: Settings }> =>
+    fetch('/api/settings', { method: 'PATCH', headers: JSON_H, body: JSON.stringify({ model }) }).then((r) =>
+      jsonOrError(r),
+    ),
+
+  createChat: (folderId: string | null = null): Promise<{ chat: Chat }> =>
+    fetch('/api/chats', { method: 'POST', headers: JSON_H, body: JSON.stringify({ folderId }) }).then((r) =>
+      jsonOrError(r),
+    ),
+
+  updateChat: (id: string, patch: { title?: string; folderId?: string | null }): Promise<{ chat: Chat }> =>
+    fetch(`/api/chats/${id}`, { method: 'PATCH', headers: JSON_H, body: JSON.stringify(patch) }).then((r) =>
+      jsonOrError(r),
+    ),
+
+  deleteChat: (id: string): Promise<void> =>
+    fetch(`/api/chats/${id}`, { method: 'DELETE' }).then((r) => jsonOrError(r)),
+
+  createFolder: (name: string): Promise<{ folder: Folder }> =>
+    fetch('/api/folders', { method: 'POST', headers: JSON_H, body: JSON.stringify({ name }) }).then((r) =>
+      jsonOrError(r),
+    ),
+
+  renameFolder: (id: string, name: string): Promise<{ folder: Folder }> =>
+    fetch(`/api/folders/${id}`, { method: 'PATCH', headers: JSON_H, body: JSON.stringify({ name }) }).then((r) =>
+      jsonOrError(r),
+    ),
+
+  deleteFolder: (id: string): Promise<void> =>
+    fetch(`/api/folders/${id}`, { method: 'DELETE' }).then((r) => jsonOrError(r)),
+
+  uploadDocument: async (chatId: string, file: File): Promise<{ chat: Chat }> => {
+    const buf = await file.arrayBuffer()
+    return fetch(`/api/chats/${chatId}/document?filename=${encodeURIComponent(file.name)}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/octet-stream' },
+      body: buf,
+    }).then((r) => jsonOrError(r))
+  },
+
+  removeDocument: (chatId: string, docId: string): Promise<{ chat: Chat }> =>
+    fetch(`/api/chats/${chatId}/documents/${docId}`, { method: 'DELETE' }).then((r) => jsonOrError(r)),
+
+  unload: (): Promise<{ loaded: LoadedModel[] }> =>
+    fetch('/api/unload', { method: 'POST' }).then((r) => jsonOrError(r)),
+
+  /** Stream an answer. Resolves when generation finishes; throws on server error or abort. */
+  ask: async (
+    chatId: string,
+    question: string,
+    signal: AbortSignal,
+    onDelta: (delta: string) => void,
+    onSources?: (sources: Source[]) => void,
+    onThought?: (thought: string) => void,
+  ): Promise<void> => {
+    const r = await fetch(`/api/chats/${chatId}/ask`, {
+      method: 'POST',
+      headers: JSON_H,
+      body: JSON.stringify({ question }),
+      signal,
+    })
+    if (!r.ok || !r.body) {
+      let message = `Request failed (${r.status})`
+      try {
+        message = ((await r.json()) as { error?: string }).error ?? message
+      } catch {
+        /* ignore */
+      }
+      throw new Error(message)
+    }
+    const reader = r.body.getReader()
+    const dec = new TextDecoder()
+    let buf = ''
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buf += dec.decode(value, { stream: true })
+      let i: number
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i).trim()
+        buf = buf.slice(i + 1)
+        if (!line) continue
+        const j = JSON.parse(line) as { delta?: string; done?: boolean; error?: string; sources?: Source[]; thought?: string }
+        if (j.error) throw new Error(j.error)
+        if (j.sources?.length && onSources) onSources(j.sources)
+        if (j.thought && onThought) onThought(j.thought)
+        if (j.delta) onDelta(j.delta)
+      }
+    }
+  },
+}

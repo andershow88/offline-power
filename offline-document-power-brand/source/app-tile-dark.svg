@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-label="Offline Document Power app icon">
+<rect width="1024" height="1024" rx="225.280" fill="#18181B"/>
+
+<g transform="translate(143.360 143.360) scale(2.880000)">
+  <path d="M64 18H157L222 83V183C222 203 206 219 186 219H114L77 248C69 254 56 248 56 237V219H64C44 219 28 203 28 183V54C28 34 44 18 64 18Z" fill="#FAFAFA"/>
+  <path d="M157 18L222 83H190C172 83 157 68 157 50Z" fill="#18181B"/>
+  <rect x="59" y="82" width="76" height="14" rx="7" fill="#18181B"/>
+  <rect x="59" y="110" width="58" height="14" rx="7" fill="#18181B"/>
+  <rect x="59" y="138" width="86" height="14" rx="7" fill="#A1A1AA"/>
+  <path d="M177 126C180 144 187 151 205 154C187 157 180 164 177 182C174 164 167 157 149 154C167 151 174 144 177 126Z" fill="#10B981"/>
+</g>
+</svg>
