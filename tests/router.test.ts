@@ -132,3 +132,15 @@ test('review: imperative document requests retrieve despite history', () => {
     assert.equal(decideRoute({ question: q, ...withDocs }).route, 'retrieve', q)
   }
 })
+
+test('Chat section forces chat even with documents attached (mode-chat)', () => {
+  const d = decideRoute({ question: 'Summarize the document on page 3', ...withDocs, forceChat: true })
+  assert.equal(d.route, 'chat')
+  assert.equal(d.reason, 'mode-chat')
+  assert.deepEqual(d.matchedDocs, [])
+})
+
+test('forceChat false behaves exactly like before', () => {
+  const d = decideRoute({ question: 'Summarize the document', ...withDocs, forceChat: false })
+  assert.equal(d.route, 'retrieve')
+})

@@ -16,6 +16,8 @@ interface ComposerProps {
   /** upload in progress: which file of how many */
   progress: { done: number; total: number } | null
   hasDoc: boolean
+  /** false in the Chat section — free conversation has no document attach */
+  canAttach: boolean
 }
 
 export function Composer({
@@ -28,6 +30,7 @@ export function Composer({
   busy,
   progress,
   hasDoc,
+  canAttach,
 }: ComposerProps) {
   const ta = useRef<HTMLTextAreaElement>(null)
   const fileRef = useRef<HTMLInputElement>(null)
@@ -56,19 +59,27 @@ export function Composer({
                 if (canSend) onSend()
               }
             }}
-            placeholder={hasDoc ? 'Ask about the document…' : 'Upload a document or just ask something…'}
+            placeholder={
+              !canAttach
+                ? 'Ask anything…'
+                : hasDoc
+                  ? 'Ask about the document…'
+                  : 'Upload a document or just ask something…'
+            }
             className="max-h-56 w-full resize-none bg-transparent px-4 pb-1 pt-3.5 text-[15px] outline-none placeholder:text-muted-foreground"
           />
           <div className="flex items-center justify-between px-2.5 pb-2.5">
             <div className="flex items-center gap-2">
-              <button
-                title={`Attach documents (${SUPPORTED_FORMATS_LABEL}) — several at once is fine`}
-                onClick={() => fileRef.current?.click()}
-                disabled={busy}
-                className="grid h-8 w-8 cursor-pointer place-items-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
-              >
-                <Paperclip className="size-[17px]" />
-              </button>
+              {canAttach && (
+                <button
+                  title={`Attach documents (${SUPPORTED_FORMATS_LABEL}) — several at once is fine`}
+                  onClick={() => fileRef.current?.click()}
+                  disabled={busy}
+                  className="grid h-8 w-8 cursor-pointer place-items-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
+                >
+                  <Paperclip className="size-[17px]" />
+                </button>
+              )}
               {progress && (
                 <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
                   <Spinner className="size-3.5" />

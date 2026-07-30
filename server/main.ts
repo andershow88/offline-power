@@ -1,5 +1,6 @@
 import { app } from './index'
 import { flush } from './store'
+import { flushStats } from './stats'
 
 const PORT = Number(process.env.PORT) || 5175
 
@@ -18,6 +19,7 @@ server.on('error', (e: NodeJS.ErrnoException) => {
 for (const sig of ['SIGINT', 'SIGTERM'] as const) {
   process.on(sig, () => {
     flush()
+    flushStats()
     process.exit(0)
   })
 }

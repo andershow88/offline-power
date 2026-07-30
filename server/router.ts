@@ -21,11 +21,20 @@ export interface RouteInput {
   hasHistory: boolean
   /** names of the attached documents, for direct-mention detection */
   docNames: string[]
+  /** Chat mode: the user chose free conversation — never retrieve. */
+  forceChat?: boolean
 }
 
 export interface RouteDecision {
   route: 'retrieve' | 'chat'
-  reason: 'no-documents' | 'explicit-ignore' | 'doc-reference' | 'smalltalk' | 'follow-up-task' | 'default-docs'
+  reason:
+    | 'no-documents'
+    | 'mode-chat'
+    | 'explicit-ignore'
+    | 'doc-reference'
+    | 'smalltalk'
+    | 'follow-up-task'
+    | 'default-docs'
   /** attached documents the question names directly — retrieval is restricted to them */
   matchedDocs: string[]
 }
@@ -57,6 +66,9 @@ const SMALLTALK =
 
 export function decideRoute(input: RouteInput): RouteDecision {
   const q = input.question
+
+  // the Chat section of the app talks to the model directly, always
+  if (input.forceChat) return { route: 'chat', reason: 'mode-chat', matchedDocs: [] }
 
   if (!input.hasDocs) return { route: 'chat', reason: 'no-documents', matchedDocs: [] }
 

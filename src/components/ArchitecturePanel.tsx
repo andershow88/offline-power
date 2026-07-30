@@ -101,14 +101,25 @@ function FlowCard({ icon, title, steps }: { icon: ReactNode; title: string; step
   )
 }
 
-const ROUTES = ['/api/chats', '/ask (stream)', '/document', '/stats', '/statistics', '/maintenance', '/help', '/export']
+const ROUTES = [
+  '/api/chats',
+  '/ask (stream)',
+  '/document',
+  '/images (stream)',
+  '/stats',
+  '/statistics',
+  '/maintenance',
+  '/help',
+  '/export',
+]
 
 const OFFLINE_GUARANTEES = [
   'engine can never download (build:never)',
   'renderer network filter',
   'loopback binding',
+  'image engine reached on 127.0.0.1 only',
   'no telemetry, no cloud, no accounts',
-  'documents never leave this computer',
+  'documents and images never leave this computer',
 ]
 
 export function ArchitecturePanel({ open, onClose }: { open: boolean; onClose: () => void }) {
@@ -157,12 +168,12 @@ export function ArchitecturePanel({ open, onClose }: { open: boolean; onClose: (
               badges={['Electron 43', 'React 19', 'Vite', 'Tailwind 4']}
             >
               <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                <Box title="Home — Documents · Chat · Images" />
                 <Box title="Chat + Thinking + Sources" />
+                <Box title="Images — prompt, progress, gallery" />
                 <Box title="Sidebar — search, folders, multi-select" />
                 <Box title="Library" />
-                <Box title="Dashboard" />
-                <Box title="Help + Assistant" />
-                <Box title="Architecture (this view)" />
+                <Box title="Dashboard · Help · Architecture" />
               </div>
             </Band>
 
@@ -196,7 +207,7 @@ export function ArchitecturePanel({ open, onClose }: { open: boolean; onClose: (
               name="Intelligence layer"
               badges={['node-llama-cpp', 'llama.cpp', 'GGUF']}
             >
-              <div className="grid gap-2.5 md:grid-cols-3">
+              <div className="grid gap-2.5 md:grid-cols-2 lg:grid-cols-4">
                 <Box
                   title="Router"
                   desc="Decides per message: document search or normal chat. Pure rules — zero cost."
@@ -208,6 +219,10 @@ export function ArchitecturePanel({ open, onClose }: { open: boolean; onClose: (
                 <Box
                   title="Engine"
                   desc="Chat models qwen3-1.7b / 4b / 8b — one in RAM at a time — plus the 0.6b embedding model. Reasoning budget and a 40,960-token context ladder."
+                />
+                <Box
+                  title="Image engine (optional)"
+                  desc="Local Ollama on 127.0.0.1 with z-image-turbo / flux2-klein. One model at a time: chat is freed before, the image model right after each picture."
                 />
               </div>
             </Band>
@@ -223,6 +238,7 @@ export function ArchitecturePanel({ open, onClose }: { open: boolean; onClose: (
               <div className="grid gap-2.5 sm:grid-cols-2">
                 <Box mono title="store.json" desc="Chats, messages and settings in one file." />
                 <Box mono title="library/<doc>/" desc="pages.json, chunks.jsonl and vectors.f32 per document." />
+                <Box mono title="images/<month>/" desc="Generated PNGs (prompt embedded) plus manifest.json." />
                 <Box mono title="stats.json" desc="Per-day usage aggregates for the dashboard." />
                 <Box mono title="models/" desc="The GGUF model files the engine loads." />
               </div>

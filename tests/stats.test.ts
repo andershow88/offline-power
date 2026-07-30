@@ -49,3 +49,17 @@ test('empty range yields zeros, no division by zero', () => {
   assert.equal(a.avgTtftMs, 0)
   assert.deepEqual(a.perDoc, [])
 })
+
+test('image counters aggregate and average; days without them count as zero', () => {
+  const withImages: Record<string, DayStats> = {
+    '2026-07-20': day(4), // pre-images day: fields absent
+    '2026-07-28': { ...day(2), images: 3, imageMsSum: 180_000 },
+    '2026-07-30': { ...day(1), images: 1, imageMsSum: 40_000 },
+  }
+  const a = aggregateRange(withImages)
+  assert.equal(a.images, 4)
+  assert.equal(a.avgImageMs, 55_000)
+  const empty = aggregateRange(withImages, '2026-07-19', '2026-07-21')
+  assert.equal(empty.images, 0)
+  assert.equal(empty.avgImageMs, 0)
+})

@@ -81,6 +81,45 @@ export interface Health {
   pendingEmbeds?: number
 }
 
+/** How a question should be routed: free chat or document analysis. */
+export type AskMode = 'chat' | 'docs'
+
+/** One image model offered by the local image backend. */
+export interface ImageModelInfo {
+  /** full Ollama tag, e.g. "x/z-image-turbo:latest" */
+  tag: string
+  /** clean name for the dropdown, e.g. "z-image-turbo" */
+  display: string
+  sizeGb?: number
+  /** rough warm generation time on this machine class, for the progress UI */
+  estSeconds: number
+}
+
+export interface ImagesStatus {
+  /** backend reachable AND at least one image model pulled */
+  available: boolean
+  /** a generation is running right now */
+  running: boolean
+  models: ImageModelInfo[]
+}
+
+/** A generated image, as stored in data/images/manifest.json. */
+export interface ImageMeta {
+  id: string
+  /** path relative to data/images/ */
+  file: string
+  prompt: string
+  model: string
+  width: number
+  height: number
+  /** 0 = model default */
+  steps: number
+  seed: number
+  bytes: number
+  durationMs: number
+  createdAt: number
+}
+
 export const SUPPORTED_EXTENSIONS = ['pdf', 'docx', 'txt', 'md', 'markdown', 'csv', 'json', 'log']
 
 /** Alternative spellings that should not appear separately in user-facing lists. */

@@ -83,6 +83,8 @@ interface ChatViewProps {
   streamThinking: string | null
   error: string | null
   uploading: boolean
+  /** 'docs' = document analysis (default experience); 'chat' = free conversation, no retrieval */
+  mode: 'chat' | 'docs'
   onDismissError: () => void
   onSuggest: (q: string) => void
   onPickFiles: (files: File[]) => void
@@ -90,7 +92,7 @@ interface ChatViewProps {
 
 const SUGGESTIONS = ['Summarize this document', 'What are the key points?', 'List all important dates and numbers']
 
-export function ChatView({ chat, streamText, streamThinking, error, uploading, onDismissError, onSuggest, onPickFiles }: ChatViewProps) {
+export function ChatView({ chat, streamText, streamThinking, error, uploading, mode, onDismissError, onSuggest, onPickFiles }: ChatViewProps) {
   const scroller = useRef<HTMLDivElement>(null)
   const endRef = useRef<HTMLDivElement>(null)
   const stick = useRef(true)
@@ -125,7 +127,8 @@ export function ChatView({ chat, streamText, streamThinking, error, uploading, o
   const conversationStarted = (chat?.messages ?? []).some((m) => m.role !== 'doc')
   const docCount = chat?.documents.length ?? 0
   const showHero = !chat || (chat.messages.length === 0 && docCount === 0)
-  const showSuggestions = docCount > 0 && !conversationStarted && streamText === null
+  // suggestion chips are document questions — pointless in the Chat section
+  const showSuggestions = docCount > 0 && !conversationStarted && streamText === null && mode !== 'chat'
   const suggestions =
     docCount > 1
       ? [...SUGGESTIONS.map((s) => s.replace('this document', 'these documents')), 'Compare the documents — what are the key differences?']
@@ -144,33 +147,44 @@ export function ChatView({ chat, streamText, streamThinking, error, uploading, o
         )}
 
         {showHero ? (
-          <div className="flex min-h-[55vh] flex-col items-center justify-center text-center">
-            <Logo className="h-14 w-14 text-foreground" />
-            <h1 className="mt-5 text-xl font-semibold">Analyze your documents</h1>
-            <p className="mt-1.5 max-w-sm text-sm leading-relaxed text-muted-foreground">
-              Drop {SUPPORTED_FORMATS_LABEL} files anywhere in this window — one or several at once. Everything
-              stays on this computer.
-            </p>
-            <Button className="mt-5" onClick={() => fileRef.current?.click()} disabled={uploading}>
-              {uploading ? <Spinner className="size-4" /> : <FileUp className="size-4" />} Choose files
-            </Button>
-            <input
-              ref={fileRef}
-              type="file"
-              hidden
-              multiple
-              accept={SUPPORTED_EXTENSIONS.map((e) => '.' + e).join(',')}
-              onChange={(e) => {
-                const files = Array.from(e.target.files ?? [])
-                if (files.length) onPickFiles(files)
-                e.target.value = ''
-              }}
-            />
-            <p className="mt-3 text-xs text-muted-foreground">…or just start chatting below.</p>
-          </div>
+          mode === 'chat' ? (
+            <div className="flex min-h-[55vh] flex-col items-center justify-center text-center">
+              <Logo className="h-14 w-14 text-foreground" />
+              <h1 className="mt-5 text-xl font-semibold">Chat with the model</h1>
+              <p className="mt-1.5 max-w-sm text-sm leading-relaxed text-muted-foreground">
+                General questions, writing, brainstorming — straight from the model's knowledge, fully offline.
+                Documents are not searched here; switch to Documents for that.
+              </p>
+            </div>
+          ) : (
+            <div className="flex min-h-[55vh] flex-col items-center justify-center text-center">
+              <Logo className="h-14 w-14 text-foreground" />
+              <h1 className="mt-5 text-xl font-semibold">Analyze your documents</h1>
+              <p className="mt-1.5 max-w-sm text-sm leading-relaxed text-muted-foreground">
+                Drop {SUPPORTED_FORMATS_LABEL} files anywhere in this window — one or several at once. Everything
+                stays on this computer.
+              </p>
+              <Button className="mt-5" onClick={() => fileRef.current?.click()} disabled={uploading}>
+                {uploading ? <Spinner className="size-4" /> : <FileUp className="size-4" />} Choose files
+              </Button>
+              <input
+                ref={fileRef}
+                type="file"
+                hidden
+                multiple
+                accept={SUPPORTED_EXTENSIONS.map((e) => '.' + e).join(',')}
+                onChange={(e) => {
+                  const files = Array.from(e.target.files ?? [])
+                  if (files.length) onPickFiles(files)
+                  e.target.value = ''
+                }}
+              />
+              <p className="mt-3 text-xs text-muted-foreground">…or just start chatting below.</p>
+            </div>
+          )
         ) : (
           <div className="space-y-5">
-            {docCount === 0 && (
+            {docCount === 0 && mode !== 'chat' && (
               <div className="flex justify-center">
                 <span className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-border bg-muted px-3 py-1 text-xs text-muted-foreground">
                   <Info className="size-3.5 shrink-0" />

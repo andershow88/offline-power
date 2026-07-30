@@ -1,4 +1,15 @@
-import type { AppState, Chat, Folder, Health, LoadedModel, Settings, Source } from '../../shared/types'
+import type {
+  AppState,
+  AskMode,
+  Chat,
+  Folder,
+  Health,
+  ImageMeta,
+  ImagesStatus,
+  LoadedModel,
+  Settings,
+  Source,
+} from '../../shared/types'
 
 const JSON_H = { 'content-type': 'application/json' }
 
@@ -77,6 +88,7 @@ export const api = {
   ask: async (
     chatId: string,
     question: string,
+    mode: AskMode,
     signal: AbortSignal,
     onDelta: (delta: string) => void,
     onSources?: (sources: Source[]) => void,
@@ -85,7 +97,7 @@ export const api = {
     const r = await fetch(`/api/chats/${chatId}/ask`, {
       method: 'POST',
       headers: JSON_H,
-      body: JSON.stringify({ question }),
+      body: JSON.stringify({ question, mode }),
       signal,
     })
     if (!r.ok || !r.body) {
@@ -116,5 +128,68 @@ export const api = {
         if (j.delta) onDelta(j.delta)
       }
     }
+  },
+
+  // ---------- images ----------
+
+  imagesStatus: (): Promise<ImagesStatus> => fetch('/api/images/status').then((r) => jsonOrError<ImagesStatus>(r)),
+
+  listImages: (): Promise<{ images: ImageMeta[] }> => fetch('/api/images').then((r) => jsonOrError(r)),
+
+  deleteImage: (id: string): Promise<void> =>
+    fetch(`/api/images/${id}`, { method: 'DELETE' }).then((r) => jsonOrError(r)),
+
+  enhancePrompt: (text: string, signal?: AbortSignal): Promise<{ prompt: string }> =>
+    fetch('/api/images/enhance', { method: 'POST', headers: JSON_H, body: JSON.stringify({ text }), signal }).then(
+      (r) => jsonOrError(r),
+    ),
+
+  /** Stream one image generation; resolves with the stored image's metadata. */
+  generateImage: async (
+    params: { model: string; prompt: string; width: number; height: number; steps: number; seed: number | null },
+    signal: AbortSignal,
+    onProgress: (step: number, total: number) => void,
+  ): Promise<ImageMeta> => {
+    const r = await fetch('/api/images/generate', {
+      method: 'POST',
+      headers: JSON_H,
+      body: JSON.stringify({ ...params, seed: params.seed ?? '' }),
+      signal,
+    })
+    if (!r.ok || !r.body) {
+      let message = `Request failed (${r.status})`
+      try {
+        message = ((await r.json()) as { error?: string }).error ?? message
+      } catch {
+        /* ignore */
+      }
+      throw new Error(message)
+    }
+    const reader = r.body.getReader()
+    const dec = new TextDecoder()
+    let buf = ''
+    let image: ImageMeta | null = null
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buf += dec.decode(value, { stream: true })
+      let i: number
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i).trim()
+        buf = buf.slice(i + 1)
+        if (!line) continue
+        const j = JSON.parse(line) as {
+          progress?: { step: number; total: number }
+          done?: boolean
+          image?: ImageMeta
+          error?: string
+        }
+        if (j.error) throw new Error(j.error)
+        if (j.progress) onProgress(j.progress.step, j.progress.total)
+        if (j.image) image = j.image
+      }
+    }
+    if (!image) throw new Error('The generation ended without a result.')
+    return image
   },
 }

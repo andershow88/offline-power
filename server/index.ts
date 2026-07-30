@@ -35,7 +35,23 @@ import { engineMemory } from './engine'
 import { helpGet, helpList, helpPassages, helpSearch, initHelp } from './help'
 import { decideRoute, isComparison } from './router'
 import { memoryReport } from './metrics'
-import { loadStats, queryStats, recordQuestion } from './stats'
+import { loadStats, queryStats, recordImage, recordQuestion } from './stats'
+import {
+  ALLOWED_DIMENSIONS,
+  IMAGES_DIR,
+  MAX_PROMPT_CHARS,
+  MAX_STEPS,
+  canStartGeneration,
+  deleteImage,
+  generateImage,
+  imageFilePath,
+  imagesCount,
+  isGenerating,
+  listImages,
+  probeBackend,
+  reserveGeneration,
+} from './imagegen'
+import { isBusy } from './engine'
 import {
   DATA_DIR,
   ROOT,
@@ -242,7 +258,7 @@ interface BuiltPrompt {
  * a bounded history slice, and — when documents are attached — either the
  * whole document (small ones) or the top retrieved passages in the user turn.
  */
-async function buildPrompt(chat: StoredChat): Promise<BuiltPrompt> {
+async function buildPrompt(chat: StoredChat, forceChat = false): Promise<BuiltPrompt> {
   const contextSize = getContextSize() ?? 40960
 
   const turns = chat.messages.filter((m) => m.role === 'user' || m.role === 'assistant')
@@ -272,6 +288,7 @@ async function buildPrompt(chat: StoredChat): Promise<BuiltPrompt> {
     hasDocs: docs.length > 0,
     hasHistory: earlier.length > 0,
     docNames: docs.map((d) => d.name),
+    forceChat,
   })
 
   // filenames appear inside trusted prompt framing — strip the characters that
@@ -394,7 +411,8 @@ app.post(
 )
 
 app.post('/api/warmup', (_req, res) => {
-  warmup(settings().model)
+  // never pull the chat model back in while an image is being generated
+  if (!isGenerating()) warmup(settings().model)
   res.status(202).json({ ok: true })
 })
 
@@ -618,7 +636,9 @@ app.get(
           }
         })(),
         libraryBytes: dirBytes(path.join(DATA_DIR, 'library')),
+        imagesBytes: dirBytes(IMAGES_DIR),
       },
+      images: { count: imagesCount(), generating: isGenerating() },
       library: {
         docs: listDocs(),
         pendingEmbeds: pendingEmbeds(),
@@ -724,6 +744,9 @@ app.post(
   wrap(async (req, res) => {
     const question = String((req.body as { question?: unknown })?.question ?? '').trim()
     if (!question) throw new HttpError(400, 'Question must not be empty')
+    if (isGenerating()) {
+      throw new HttpError(409, 'An image is being generated — the help assistant is available again when it finishes.')
+    }
     const model = settings().model
     try {
       await ensureReady(model)
@@ -772,15 +795,203 @@ app.post(
   }),
 )
 
+// ---------- images (generation via local Ollama, macOS-only) ----------
+
+app.get(
+  '/api/images/status',
+  wrap(async (_req, res) => {
+    res.json(await probeBackend())
+  }),
+)
+
+app.get(
+  '/api/images',
+  wrap((_req, res) => {
+    res.json({ images: listImages() })
+  }),
+)
+
+app.get(
+  '/api/images/:id/file',
+  wrap((req, res) => {
+    // path comes from the manifest, never from the client — no traversal surface
+    const file = imageFilePath(req.params.id)
+    if (!file || !fs.existsSync(file)) throw new HttpError(404, 'Image not found')
+    res.setHeader('cache-control', 'private, max-age=31536000, immutable')
+    res.sendFile(file)
+  }),
+)
+
+app.delete(
+  '/api/images/:id',
+  wrap((req, res) => {
+    if (!deleteImage(req.params.id)) throw new HttpError(404, 'Image not found')
+    res.status(204).end()
+  }),
+)
+
+/** Turn a short idea (any language) into one detailed English image prompt. */
+app.post(
+  '/api/images/enhance',
+  wrap(async (req, res) => {
+    const text = String((req.body as { text?: unknown })?.text ?? '').trim()
+    if (!text) throw new HttpError(400, 'Text must not be empty')
+    if (text.length > MAX_PROMPT_CHARS) throw new HttpError(400, `Text is too long (max ${MAX_PROMPT_CHARS} characters)`)
+    const gate = canStartGeneration({ chatBusy: isBusy(), imageBusy: isGenerating() })
+    if (!gate.ok) throw new HttpError(409, gate.reason!)
+    // abort plumbing before the multi-second model load, not after it
+    const ac = new AbortController()
+    res.on('close', () => {
+      if (!res.writableEnded) ac.abort()
+    })
+    if (res.destroyed) return
+    const model = settings().model
+    try {
+      await ensureReady(model)
+    } catch (e) {
+      throw new HttpError(503, e instanceof Error ? e.message : 'Model could not be loaded')
+    }
+    if (ac.signal.aborted) return
+    const messages: ChatMessage[] = [
+      {
+        role: 'system',
+        content:
+          'You write prompts for a text-to-image model. Turn the user\'s idea into ONE detailed English image prompt: subject, setting, composition, lighting, mood, style/medium. Translate non-English ideas to English. Reply with the prompt text only — no quotes, no explanations, no line breaks.',
+      },
+      { role: 'user', content: text },
+    ]
+    let out = ''
+    for await (const ev of chatStream(model, messages, ac.signal)) {
+      if (ev.delta) out += ev.delta
+    }
+    const prompt = scrubThinking(out).replace(/\s+/g, ' ').trim()
+    if (!prompt) throw new HttpError(502, 'The model returned no usable prompt — try again.')
+    res.json({ prompt: prompt.slice(0, MAX_PROMPT_CHARS) })
+  }),
+)
+
+app.post(
+  '/api/images/generate',
+  wrap(async (req, res) => {
+    const body = req.body as {
+      model?: unknown
+      prompt?: unknown
+      width?: unknown
+      height?: unknown
+      steps?: unknown
+      seed?: unknown
+    }
+    const model = String(body?.model ?? '').trim()
+    const prompt = String(body?.prompt ?? '').trim()
+    if (!prompt) throw new HttpError(400, 'Prompt must not be empty')
+    if (prompt.length > MAX_PROMPT_CHARS) throw new HttpError(400, `Prompt is too long (max ${MAX_PROMPT_CHARS} characters)`)
+    const width = Number(body?.width ?? 1024)
+    const height = Number(body?.height ?? 1024)
+    if (!ALLOWED_DIMENSIONS.includes(width) || !ALLOWED_DIMENSIONS.includes(height)) {
+      throw new HttpError(400, `Width and height must be one of: ${ALLOWED_DIMENSIONS.join(', ')}`)
+    }
+    const steps = Number(body?.steps ?? 0)
+    if (!Number.isInteger(steps) || steps < 0 || steps > MAX_STEPS) {
+      throw new HttpError(400, `Steps must be 0 (model default) to ${MAX_STEPS}`)
+    }
+    const seedRaw = body?.seed
+    const seed =
+      seedRaw === undefined || seedRaw === null || seedRaw === ''
+        ? Math.floor(Math.random() * 0x7fffffff)
+        : Number(seedRaw)
+    if (!Number.isInteger(seed) || seed < 0 || seed > 0x7fffffff) {
+      throw new HttpError(400, 'Seed must be a whole number between 0 and 2147483647')
+    }
+
+    // abort plumbing FIRST: a client that disconnects during the probe or the
+    // model swap below must still cancel the job (review finding — attaching
+    // after those awaits misses an already-fired 'close' event)
+    const ac = new AbortController()
+    res.on('close', () => {
+      if (!res.writableEnded) ac.abort()
+    })
+    if (res.destroyed) return
+
+    // the backend must actually offer this model — no free-form tag pass-through
+    const backend = await probeBackend()
+    if (!backend.available) throw new HttpError(503, 'No local image backend found — see the Images section for setup.')
+    if (!backend.models.some((m) => m.tag === model)) {
+      throw new HttpError(400, 'Unknown image model — pick one from the list.')
+    }
+
+    const gate = canStartGeneration({ chatBusy: isBusy(), imageBusy: isGenerating() })
+    if (!gate.ok) throw new HttpError(409, gate.reason!)
+    const mem = memoryReport()
+    if (mem.status === 'critical') {
+      throw new HttpError(409, 'Memory is critically low — close something or free memory first (see Dashboard).')
+    }
+
+    // Take the slot SYNCHRONOUSLY before any further await: from here on, every
+    // engine entry point (ensureReady/warmup/chatStream) refuses to load the
+    // chat model, so the unload below cannot be raced back in (review TOCTOU).
+    let release: () => void
+    try {
+      release = reserveGeneration()
+    } catch (e) {
+      throw new HttpError(409, e instanceof Error ? e.message : 'An image is already being generated.')
+    }
+    try {
+      // one-model rule: the chat model leaves memory before the image model
+      // enters; it reloads lazily on the next question. unloadAll re-checks
+      // "mid-answer" inside the engine lock and throws a clean 409.
+      try {
+        await unloadAll()
+      } catch (e) {
+        throw new HttpError(409, e instanceof Error ? e.message : 'Could not free the chat model')
+      }
+
+      res.setHeader('content-type', 'application/x-ndjson')
+      res.setHeader('cache-control', 'no-cache')
+      try {
+        const meta = await generateImage({ model, prompt, width, height, steps, seed }, ac.signal, (p) => {
+          if (!res.writableEnded) res.write(JSON.stringify({ progress: p }) + '\n')
+        })
+        recordImage(meta.durationMs)
+        res.write(JSON.stringify({ done: true, image: meta }) + '\n')
+        res.end()
+      } catch (e) {
+        if (ac.signal.aborted) {
+          try {
+            res.end()
+          } catch {
+            /* socket gone */
+          }
+          return
+        }
+        const msg = e instanceof Error ? e.message : String(e)
+        try {
+          res.write(JSON.stringify({ error: msg }) + '\n')
+          res.end()
+        } catch {
+          /* socket gone */
+        }
+      }
+    } finally {
+      release()
+    }
+  }),
+)
+
 // ---------- ask (streaming) ----------
 
 app.post(
   '/api/chats/:id/ask',
   wrap(async (req, res) => {
     const chat = mustChat(req.params.id)
-    const question = String((req.body as { question?: unknown })?.question ?? '').trim()
+    const body = req.body as { question?: unknown; mode?: unknown }
+    const question = String(body?.question ?? '').trim()
     if (!question) throw new HttpError(400, 'Question must not be empty')
+    // Chat section = free conversation, no document retrieval; default stays docs
+    const forceChat = body?.mode === 'chat'
     const model = settings().model
+    if (isGenerating()) {
+      throw new HttpError(409, 'An image is being generated — the chat model is free again when it finishes.')
+    }
 
     // load the model first: failures surface as clean HTTP errors before any
     // message is stored, and the doc budget can match the real context size
@@ -807,7 +1018,7 @@ app.post(
       if (!res.writableEnded) ac.abort()
     })
 
-    const { messages: promptMessages, sources, retrieved, docNames } = await buildPrompt(chat)
+    const { messages: promptMessages, sources, retrieved, docNames } = await buildPrompt(chat, forceChat)
     // sources go out first so the client can show them while the answer streams
     res.write(JSON.stringify({ sources }) + '\n')
 

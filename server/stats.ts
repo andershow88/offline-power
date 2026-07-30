@@ -15,6 +15,9 @@ export interface DayStats {
   ttftMsSum: number
   totalMsSum: number
   perDoc: Record<string, number>
+  /** generated images (optional — absent in files written by older versions) */
+  images?: number
+  imageMsSum?: number
 }
 
 const FILE = path.join(DATA_DIR, 'stats.json')
@@ -77,6 +80,34 @@ export function recordQuestion(ev: {
   save()
 }
 
+/** Write pending stats now — for quit paths and rare, expensive events. */
+export function flushStats(): void {
+  if (!timer) return
+  clearTimeout(timer)
+  timer = null
+  try {
+    const keys = Object.keys(days).sort()
+    for (const k of keys.slice(0, Math.max(0, keys.length - MAX_DAYS))) delete days[k]
+    fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 })
+    const tmp = `${FILE}.${process.pid}.tmp`
+    fs.writeFileSync(tmp, JSON.stringify(days), { mode: 0o600 })
+    fs.renameSync(tmp, FILE)
+  } catch (e) {
+    console.error('[stats] failed to flush:', e)
+  }
+}
+
+export function recordImage(durationMs: number): void {
+  const key = dayKey(Date.now())
+  const d = (days[key] ??= { questions: 0, retrievals: 0, chatOnly: 0, errors: 0, ttftMsSum: 0, totalMsSum: 0, perDoc: {} })
+  d.images = (d.images ?? 0) + 1
+  d.imageMsSum = (d.imageMsSum ?? 0) + durationMs
+  // images are rare and took a minute of work each — persist immediately so a
+  // quit right after generating never loses the count
+  save()
+  flushStats()
+}
+
 export interface StatsAggregate {
   questions: number
   retrievals: number
@@ -84,6 +115,8 @@ export interface StatsAggregate {
   errors: number
   avgTtftMs: number
   avgTotalMs: number
+  images: number
+  avgImageMs: number
   perDoc: Array<{ name: string; questions: number }>
   daily: Array<{ day: string; questions: number }>
 }
@@ -98,6 +131,8 @@ export function aggregateRange(all: Record<string, DayStats>, from?: string, to?
   let errors = 0
   let ttft = 0
   let total = 0
+  let images = 0
+  let imageMs = 0
   for (const day of Object.keys(all).sort()) {
     if ((from && day < from) || (to && day > to)) continue
     const d = all[day]
@@ -107,6 +142,8 @@ export function aggregateRange(all: Record<string, DayStats>, from?: string, to?
     errors += d.errors
     ttft += d.ttftMsSum
     total += d.totalMsSum
+    images += d.images ?? 0
+    imageMs += d.imageMsSum ?? 0
     daily.push({ day, questions: d.questions })
     for (const [name, n] of Object.entries(d.perDoc)) perDoc.set(name, (perDoc.get(name) ?? 0) + n)
   }
@@ -117,6 +154,8 @@ export function aggregateRange(all: Record<string, DayStats>, from?: string, to?
     errors,
     avgTtftMs: questions ? Math.round(ttft / questions) : 0,
     avgTotalMs: questions ? Math.round(total / questions) : 0,
+    images,
+    avgImageMs: images ? Math.round(imageMs / images) : 0,
     perDoc: [...perDoc.entries()]
       .map(([name, n]) => ({ name, questions: n }))
       .sort((a, b) => b.questions - a.questions)

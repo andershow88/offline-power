@@ -11,6 +11,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { ChatHistoryItem, Llama, LlamaChatSession, LlamaContext, LlamaModel } from 'node-llama-cpp'
 import { ROOT } from './store'
+import { isGenerating } from './imagegen'
 
 // node-llama-cpp is ESM-only (with top-level await), so it must be loaded via a
 // dynamic import() — a static import would become require() in the CJS Electron
@@ -228,6 +229,9 @@ async function loadLocked(name: string): Promise<void> {
  */
 export function ensureReady(name: string): Promise<void> {
   return withLock(async () => {
+    // one-model rule, re-checked INSIDE the lock: a route-level gate passed
+    // before an await can be stale by the time the lock is acquired
+    if (isGenerating()) throw new Error('An image is being generated — try again when it finishes.')
     if (state.busy) {
       if (state.loadedName === name) return
       throw new Error('The model is busy answering — try again when it finishes.')
@@ -247,7 +251,9 @@ export async function unloadAll(): Promise<void> {
 /** Preload the model into memory so the first real question answers fast. */
 export function warmup(name: string): void {
   void withLock(async () => {
-    if (state.busy) return
+    // checked inside the lock: a warmup queued behind an unload must not pull
+    // the chat model back in while an image is being generated
+    if (state.busy || isGenerating()) return
     await loadLocked(name)
   }).catch(() => {})
 }
@@ -337,6 +343,10 @@ export async function* chatStream(
     // atomic setup: right model loaded + session primed; busy=true keeps every
     // other lock section (warmup/unload/ensureReady) from disposing it afterwards
     const session = await withLock(async () => {
+      // the last line of defense for the one-model rule: without this, an ask
+      // that passed its route gate before the image job reserved the slot would
+      // silently RELOAD the chat model mid-generation (review finding)
+      if (isGenerating()) throw new Error('An image is being generated — try again when it finishes.')
       await loadLocked(modelName)
       if (!state.session) {
         const { LlamaChatSession } = await nlc()

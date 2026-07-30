@@ -10,6 +10,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { Llama, LlamaEmbeddingContext, LlamaModel } from 'node-llama-cpp'
 import { isBusy, modelDirs } from './engine'
+import { isGenerating } from './imagegen'
 
 // same lazy ESM import trick as engine.ts — static import breaks the CJS bundle
 type NodeLlamaCpp = typeof import('node-llama-cpp')
@@ -104,7 +105,8 @@ export async function embedTexts(texts: string[]): Promise<Float32Array[]> {
   const out: Float32Array[] = []
   const BATCH = 16 // small batches: a user question never waits more than ~1s for the yield
   for (let i = 0; i < texts.length; i += BATCH) {
-    while (isBusy()) await sleep(1000) // an answer is streaming — the GPU is theirs
+    // an answer is streaming or an image is rendering — the GPU is theirs
+    while (isBusy() || isGenerating()) await sleep(1000)
     const part = await Promise.all(texts.slice(i, i + BATCH).map((t) => state.ctx!.getEmbeddingFor(t)))
     for (const e of part) out.push(normalized(e.vector))
   }

@@ -9,6 +9,9 @@ import {
   FileText,
   FileUp,
   FolderOpen,
+  House,
+  Images,
+  MessagesSquare,
   PanelLeft,
   Pencil,
   Power,
@@ -16,7 +19,7 @@ import {
   SquarePen,
   X,
 } from 'lucide-react'
-import type { Chat, DocMeta, Folder, Health, Message, Settings, Source } from '../shared/types'
+import type { Chat, DocMeta, Folder, Health, ImagesStatus, Message, Settings, Source } from '../shared/types'
 import { MAX_DOCS_PER_CHAT, SUPPORTED_EXTENSIONS, SUPPORTED_FORMATS_LABEL } from '../shared/types'
 import { api } from './lib/api'
 import { displayModel, errMsg, isAbortError } from './lib/util'
@@ -27,6 +30,8 @@ import { LibraryPanel } from './components/LibraryPanel'
 import { DashboardPanel } from './components/DashboardPanel'
 import { HelpCenter } from './components/HelpCenter'
 import { ArchitecturePanel } from './components/ArchitecturePanel'
+import { type AppView, HomeScreen } from './components/HomeScreen'
+import { ImagesPanel } from './components/ImagesPanel'
 import { Button, ConfirmDialog, type ConfirmOptions, Dropdown, InlineEdit, MenuItem } from './components/ui'
 
 const scrub = (t: string) =>
@@ -129,6 +134,35 @@ function ModelSelect({
   )
 }
 
+/** Compact section switcher — every part of the app stays one click away. */
+function ViewSwitcher({ view, onChange }: { view: AppView; onChange: (v: AppView) => void }) {
+  const items: Array<{ view: AppView; icon: typeof FileText; label: string }> = [
+    { view: 'docs', icon: FileText, label: 'Documents' },
+    { view: 'chat', icon: MessagesSquare, label: 'Chat' },
+    { view: 'images', icon: Images, label: 'Images' },
+  ]
+  return (
+    <div className="flex h-8 items-center gap-0.5 rounded-lg border border-border p-0.5">
+      {items.map((it) => (
+        <button
+          key={it.view}
+          title={it.label}
+          onClick={() => onChange(it.view)}
+          className={
+            'flex h-6.5 cursor-pointer items-center gap-1.5 rounded-md px-2 text-[12px] font-medium transition-colors ' +
+            (view === it.view
+              ? 'bg-accent text-foreground'
+              : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground')
+          }
+        >
+          <it.icon className="size-3.5" />
+          <span className="hidden md:inline">{it.label}</span>
+        </button>
+      ))}
+    </div>
+  )
+}
+
 function docTitle(doc: DocMeta): string {
   const size = doc.tokens
     ? `${doc.tokens.toLocaleString('en-US')} tokens${doc.pages ? `, ${doc.pages} pages` : ''}`
@@ -219,6 +253,9 @@ export default function App() {
   const [dashboardOpen, setDashboardOpen] = useState(false)
   const [helpOpen, setHelpOpen] = useState<false | string | true>(false)
   const [architectureOpen, setArchitectureOpen] = useState(false)
+  // the app opens on the chooser; every section stays reachable via the header switcher
+  const [view, setView] = useState<AppView>('home')
+  const [imagesStatus, setImagesStatus] = useState<ImagesStatus | null>(null)
   // version-scoped: a new version (or a new computer) shows the intro again
   const onboardKey = 'odp-onboarded-' + __APP_VERSION__
   const [showOnboarding, setShowOnboarding] = useState(() => {
@@ -261,6 +298,16 @@ export default function App() {
     const t = setInterval(refreshHealth, 30_000)
     return () => clearInterval(t)
   }, [refreshHealth])
+
+  // quick local probe so the home screen can hint at the Images setup state —
+  // re-probed on every return to Home, so finishing the Ollama setup shows up
+  useEffect(() => {
+    if (view !== 'home') return
+    api
+      .imagesStatus()
+      .then(setImagesStatus)
+      .catch(() => {})
+  }, [view])
 
   useEffect(() => {
     if (health?.modelInstalled && !warmedRef.current) {
@@ -374,6 +421,7 @@ export default function App() {
       await api.ask(
         chat.id,
         q,
+        view === 'chat' ? 'chat' : 'docs',
         ac.signal,
         (d) => {
           acc += d
@@ -611,42 +659,53 @@ export default function App() {
     if (files.length) void handleUpload(files)
   }
 
+  const chatLike = view === 'chat' || view === 'docs'
+
+  // section changes clear the transient error banner — a docs upload error must
+  // not resurface stale when the user comes back from Images (review finding)
+  const changeView = (v: AppView) => {
+    setError(null)
+    setView(v)
+  }
+
   return (
     <div className="flex h-full overflow-hidden">
-      <Sidebar
-        open={sidebarOpen}
-        onClose={() => setSidebarOpen(false)}
-        folders={folders}
-        chats={chats}
-        activeChatId={activeChatId}
-        streamingChatId={stream?.chatId ?? null}
-        health={health}
-        theme={theme}
-        onToggleTheme={toggleTheme}
-        onNewChat={() => void newChat()}
-        onSelectChat={(id) => {
-          setActiveChatId(id)
-          setError(null)
-        }}
-        onRenameChat={(id, t) => void renameChat(id, t)}
-        onMoveChat={(id, f) => void moveChat(id, f)}
-        onDeleteChat={(id) => void removeChat(id)}
-        onDeleteChats={removeChats}
-        onCreateFolder={(n) => void createFolder(n)}
-        onRenameFolder={(id, n) => void renameFolder(id, n)}
-        onDeleteFolder={(id) => void removeFolder(id)}
-        onRefreshHealth={refreshHealth}
-      />
+      {chatLike && (
+        <Sidebar
+          open={sidebarOpen}
+          onClose={() => setSidebarOpen(false)}
+          folders={folders}
+          chats={chats}
+          activeChatId={activeChatId}
+          streamingChatId={stream?.chatId ?? null}
+          health={health}
+          theme={theme}
+          onToggleTheme={toggleTheme}
+          onNewChat={() => void newChat()}
+          onSelectChat={(id) => {
+            setActiveChatId(id)
+            setError(null)
+          }}
+          onRenameChat={(id, t) => void renameChat(id, t)}
+          onMoveChat={(id, f) => void moveChat(id, f)}
+          onDeleteChat={(id) => void removeChat(id)}
+          onDeleteChats={removeChats}
+          onCreateFolder={(n) => void createFolder(n)}
+          onRenameFolder={(id, n) => void renameFolder(id, n)}
+          onDeleteFolder={(id) => void removeFolder(id)}
+          onRefreshHealth={refreshHealth}
+        />
+      )}
 
       <main
         className="relative flex h-full min-w-0 flex-1 flex-col"
-        onDragEnter={onDragEnter}
-        onDragOver={onDragOver}
-        onDragLeave={onDragLeave}
-        onDrop={onDrop}
+        onDragEnter={view === 'docs' ? onDragEnter : undefined}
+        onDragOver={view === 'docs' ? onDragOver : undefined}
+        onDragLeave={view === 'docs' ? onDragLeave : undefined}
+        onDrop={view === 'docs' ? onDrop : undefined}
       >
         <header className="flex h-14 shrink-0 items-center gap-2 border-b border-border px-3">
-          {!sidebarOpen && (
+          {chatLike && !sidebarOpen && (
             <>
               <button
                 title="Show sidebar"
@@ -665,13 +724,26 @@ export default function App() {
               </button>
             </>
           )}
-          {activeChat ? (
-            <EditableTitle title={activeChat.title} onRename={(t) => void renameChat(activeChat.id, t)} />
-          ) : (
-            <span className="px-2 text-sm font-medium text-muted-foreground">New chat</span>
+          {view !== 'home' && (
+            <>
+              <button
+                title="Start screen"
+                onClick={() => changeView('home')}
+                className="grid h-8 w-8 cursor-pointer place-items-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground"
+              >
+                <House className="size-4" />
+              </button>
+              <ViewSwitcher view={view} onChange={changeView} />
+            </>
           )}
+          {chatLike &&
+            (activeChat ? (
+              <EditableTitle title={activeChat.title} onRename={(t) => void renameChat(activeChat.id, t)} />
+            ) : (
+              <span className="px-2 text-sm font-medium text-muted-foreground">New chat</span>
+            ))}
           <div className="flex-1" />
-          {activeChat && activeChat.documents.length > 0 && (
+          {chatLike && activeChat && activeChat.documents.length > 0 && (
             <DocsChip docs={activeChat.documents} onRemove={(d) => void removeDocument(d)} />
           )}
           <button
@@ -711,7 +783,7 @@ export default function App() {
           />
         </header>
 
-        {health && !health.modelInstalled && (
+        {chatLike && health && !health.modelInstalled && (
           <div className="flex shrink-0 items-center gap-2 border-b border-border bg-muted/60 px-4 py-2 text-[13px]">
             <CircleAlert className="size-4 shrink-0 text-amber-500" />
             <span className="min-w-0 flex-1">
@@ -737,30 +809,44 @@ export default function App() {
           </div>
         )}
 
-        <ChatView
-          chat={activeChat}
-          streamText={stream && stream.chatId === activeChatId ? stream.text : null}
-          streamThinking={stream && stream.chatId === activeChatId ? stream.thinking : null}
-          error={error}
-          onDismissError={() => setError(null)}
-          uploading={!!uploadProgress}
-          onSuggest={(q) => void send(q)}
-          onPickFiles={(fs) => void handleUpload(fs)}
-        />
+        {view === 'home' && <HomeScreen imagesStatus={imagesStatus} onSelect={changeView} />}
 
-        <Composer
-          value={composer}
-          onChange={setComposer}
-          onSend={() => void send()}
-          onStop={stopStreaming}
-          onAttach={(fs) => void handleUpload(fs)}
-          streaming={!!stream && stream.chatId === activeChatId}
-          busy={!!stream || !!uploadProgress}
-          progress={uploadProgress}
-          hasDoc={!!activeChat && activeChat.documents.length > 0}
-        />
+        {chatLike && (
+          <>
+            <ChatView
+              chat={activeChat}
+              streamText={stream && stream.chatId === activeChatId ? stream.text : null}
+              streamThinking={stream && stream.chatId === activeChatId ? stream.thinking : null}
+              error={error}
+              onDismissError={() => setError(null)}
+              uploading={!!uploadProgress}
+              mode={view === 'chat' ? 'chat' : 'docs'}
+              onSuggest={(q) => void send(q)}
+              onPickFiles={(fs) => void handleUpload(fs)}
+            />
 
-        {drag > 0 && (
+            <Composer
+              value={composer}
+              onChange={setComposer}
+              onSend={() => void send()}
+              onStop={stopStreaming}
+              onAttach={(fs) => void handleUpload(fs)}
+              streaming={!!stream && stream.chatId === activeChatId}
+              busy={!!stream || !!uploadProgress}
+              progress={uploadProgress}
+              hasDoc={!!activeChat && activeChat.documents.length > 0}
+              canAttach={view === 'docs'}
+            />
+          </>
+        )}
+
+        {/* always mounted: a running generation (progress, Cancel, result) must
+            survive switching to Chat/Docs/Home and back (review finding) */}
+        <div className={view === 'images' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
+          <ImagesPanel active={view === 'images'} confirm={confirm} onHelp={(id) => setHelpOpen(id)} />
+        </div>
+
+        {view === 'docs' && drag > 0 && (
           <div className="pointer-events-none absolute inset-2 z-40 grid place-items-center rounded-2xl border-2 border-dashed border-ring bg-background/80">
             <div className="flex flex-col items-center gap-2 text-muted-foreground">
               <FileUp className="size-8" />

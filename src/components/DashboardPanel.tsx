@@ -24,8 +24,9 @@ interface Stats {
     engine: null | { vramTotal: number; vramUsed: number; unified: boolean }
   }
   disk: null | { total: number; free: number }
-  data: { storeBytes: number; libraryBytes: number }
+  data: { storeBytes: number; libraryBytes: number; imagesBytes: number }
   library: { docs: Array<{ bytes: number }>; pendingEmbeds: number }
+  images: { count: number; generating: boolean }
   chats: { count: number; messages: number }
   models: { loaded: Array<{ name: string; sizeGb: number }>; contextSize: number | null }
 }
@@ -38,6 +39,8 @@ interface Statistics {
   errors: number
   avgTtftMs: number
   avgTotalMs: number
+  images: number
+  avgImageMs: number
   perDoc: Array<{ name: string; questions: number }>
   daily: Array<{ day: string; questions: number }>
 }
@@ -456,8 +459,20 @@ export function DashboardPanel({
                 />
                 <Card
                   label="Storage used"
-                  value={stats ? fmtBytes(stats.data.storeBytes + stats.data.libraryBytes) : '—'}
+                  value={stats ? fmtBytes(stats.data.storeBytes + stats.data.libraryBytes + stats.data.imagesBytes) : '—'}
+                  sub={stats && stats.data.imagesBytes > 0 ? `images ${fmtBytes(stats.data.imagesBytes)}` : undefined}
                 />
+                {(stat.images > 0 || (stats?.images.count ?? 0) > 0) && (
+                  <Card
+                    label="Images generated"
+                    value={fmtInt(stat.images)}
+                    sub={
+                      stat.images > 0
+                        ? `avg ${(stat.avgImageMs / 1000).toFixed(0)} s each · ${stats ? fmtInt(stats.images.count) : '—'} stored`
+                        : `${stats ? fmtInt(stats.images.count) : '—'} stored`
+                    }
+                  />
+                )}
                 {stat.errors > 0 && <Card label="Errors" value={fmtInt(stat.errors)} danger />}
               </div>
 

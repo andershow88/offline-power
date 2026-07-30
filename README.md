@@ -46,6 +46,14 @@ The app runs any `.gguf` chat model found in `models/` (bundled into the install
 
 Your model choice is saved per installation; the default only applies until you pick one. Import any model you already have in Ollama — instant, no internet: `npx tsx scripts/import-from-ollama.ts <tag>`. Or download a GGUF (`Q4_K_M`) from Hugging Face into `models/`.
 
+## Sections: Documents, Chat, Images
+
+The app opens on a start screen with three sections (switchable anytime from the header):
+
+- **Documents** — the core experience: upload files, ask, verify citations.
+- **Chat** — free conversation with the model; documents are never searched here.
+- **Images** *(Mac only)* — offline text-to-image generation. Uses a locally installed [Ollama](https://ollama.com) as the image engine (`ollama pull x/z-image-turbo` and/or `x/flux2-klein:4b`); the section detects it on `127.0.0.1` and hides behind a setup explainer otherwise. The app enforces a strict one-model rule: the chat model is freed before a generation, the image model right after it (`keep_alive: 0`) — the two never sit in memory together. Images land in `data/images/<month>/` with a manifest and the prompt embedded in the PNG; the Dashboard tracks count, timing and disk usage.
+
 ## Branding
 
 Source assets live in `offline-document-power-brand/` (not shipped in the app). Derived files in use:
