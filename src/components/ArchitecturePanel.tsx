@@ -105,6 +105,7 @@ const ROUTES = [
   '/api/chats',
   '/ask (stream)',
   '/document',
+  '/code',
   '/images (stream)',
   '/stats',
   '/statistics',
@@ -168,12 +169,12 @@ export function ArchitecturePanel({ open, onClose }: { open: boolean; onClose: (
               badges={['Electron 43', 'React 19', 'Vite', 'Tailwind 4']}
             >
               <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-                <Box title="Home — Documents · Chat · Images" />
+                <Box title="Home — Documents · Chat · Code · Images" />
                 <Box title="Chat + Thinking + Sources" />
+                <Box title="Code — folder picker, file/line citations" />
                 <Box title="Images — prompt, progress, gallery" />
                 <Box title="Sidebar — search, folders, multi-select" />
-                <Box title="Library" />
-                <Box title="Dashboard · Help · Architecture" />
+                <Box title="Library · Dashboard · Help · Architecture" />
               </div>
             </Band>
 
@@ -218,7 +219,7 @@ export function ArchitecturePanel({ open, onClose }: { open: boolean; onClose: (
                 />
                 <Box
                   title="Engine"
-                  desc="Chat models qwen3-1.7b / 4b / 8b — one in RAM at a time — plus the 0.6b embedding model. Reasoning budget and a 40,960-token context ladder."
+                  desc="Chat models qwen3-1.7b / 4b / 8b and code models qwen2.5-coder-14b / qwen3-coder-30b — one in RAM at a time — plus the 0.6b embedding model. Reasoning budget and a 40,960-token context ladder."
                 />
                 <Box
                   title="Image engine (optional)"

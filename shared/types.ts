@@ -8,6 +8,8 @@ export interface Source {
   page: number
   pageEnd: number
   text: string
+  /** 'lines' for code excerpts (page/pageEnd are line numbers); default pages */
+  unit?: 'lines'
 }
 
 export interface Message {
@@ -43,6 +45,10 @@ export interface Chat {
   updatedAt: number
   documents: DocMeta[]
   messages: Message[]
+  /** 'code' = lives in the Code section, answered by the code model */
+  kind?: 'code'
+  /** absolute path of the project folder a code chat analyzes */
+  codeFolder?: string | null
 }
 
 export interface Folder {
@@ -53,6 +59,8 @@ export interface Folder {
 
 export interface Settings {
   model: string
+  /** model used by the Code section; lives in models/coding/ */
+  codeModel?: string
 }
 
 export interface AppState {
@@ -73,6 +81,11 @@ export interface Health {
   model: string
   /** whether the selected model exists on disk */
   modelInstalled: boolean
+  /** code models found in models/coding/ */
+  codeModels: string[]
+  /** the code model currently selected in settings */
+  codeModel: string
+  codeModelInstalled: boolean
   /** models currently held in memory */
   loaded: LoadedModel[]
   /** context window of the loaded model in tokens, null while nothing is loaded */

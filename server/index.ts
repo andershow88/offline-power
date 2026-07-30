@@ -11,11 +11,13 @@ import {
   countTokens,
   ensureReady,
   getContextSize,
+  listCodeModels,
   listModels,
   loadedModels,
   unloadAll,
   warmup,
 } from './engine'
+import { allChunksSmall, browseFolders, fileTree, folderSummary, isValidFolder, searchCode } from './code'
 import os from 'node:os'
 import {
   docInfo,
@@ -375,6 +377,60 @@ async function buildPrompt(chat: StoredChat, forceChat = false): Promise<BuiltPr
   }
 }
 
+/** Code chunks searched per question. */
+const CODE_TOP_K = 10
+
+/**
+ * Prompt for a code chat: same shape as buildPrompt, but grounded in the
+ * chat's project folder — whole project when small, BM25 top chunks otherwise.
+ * The identifier-aware tokenizer makes camelCase/snake_case searchable as-is.
+ */
+function buildCodePrompt(chat: StoredChat): BuiltPrompt {
+  const contextSize = getContextSize() ?? 40960
+  const turns = chat.messages.filter((m) => m.role === 'user' || m.role === 'assistant')
+  const current = turns[turns.length - 1]
+  const earlier = turns.slice(0, -1)
+
+  const historyCap = Math.floor(contextSize * HISTORY_SHARE) - countTokens(current?.content ?? '') - MESSAGE_OVERHEAD
+  const history: ChatMessage[] = []
+  let historyUsed = 0
+  for (let i = earlier.length - 1; i >= 0 && history.length < 24; i--) {
+    const cost = countTokens(earlier[i].content) + MESSAGE_OVERHEAD
+    if (historyUsed + cost > historyCap) break
+    historyUsed += cost
+    history.unshift({ role: earlier[i].role as 'user' | 'assistant', content: earlier[i].content })
+  }
+
+  const question = current?.content ?? ''
+  let content = question
+  const sources: Source[] = []
+  const root = chat.codeFolder
+  let retrieved = false
+
+  if (root && isValidFolder(root) && question) {
+    const projectName = path.basename(root)
+    const small = allChunksSmall(root, countTokens, INLINE_MAX_TOKENS)
+    const chunks = small ?? searchCode(root, question, CODE_TOP_K)
+    const header = small
+      ? `The complete code of project "${projectName}":`
+      : `Excerpts from project "${projectName}", found by searching the code for this question (the project contains more than shown):\n\nFile tree:\n${fileTree(root)}\n`
+    if (chunks.length > 0) {
+      const blocks = chunks.map((c, i) => `[${i + 1}] "${c.rel}" lines ${c.startLine}–${c.endLine}:\n\`\`\`\n${c.text}\n\`\`\``)
+      content = `${header}\n\n${blocks.join('\n\n')}\n\nQuestion: ${question}`
+      for (const c of chunks) {
+        sources.push({ doc: c.rel, section: '', page: c.startLine, pageEnd: c.endLine, text: c.text.slice(0, 1200), unit: 'lines' })
+      }
+      retrieved = true
+    } else {
+      content = `Project "${projectName}" was searched, but no code matched this question.\n\nFile tree:\n${fileTree(root)}\n\nQuestion: ${question}`
+    }
+  }
+
+  const messages: ChatMessage[] = [{ role: 'system', content: SYSTEM_PROMPT }, ...history]
+  if (current) messages.push({ role: 'user', content })
+  return { messages, sources, retrieved, docNames: root ? [path.basename(root)] : [] }
+}
+
 // ---------- state & health ----------
 
 app.get('/api/state', (_req, res) => {
@@ -386,11 +442,16 @@ app.get(
   '/api/health',
   wrap((_req, res) => {
     const models = listModels()
+    const codeModels = listCodeModels()
     const model = settings().model
+    const codeModel = settings().codeModel ?? ''
     res.json({
       models,
       model,
       modelInstalled: models.includes(model),
+      codeModels,
+      codeModel,
+      codeModelInstalled: codeModels.includes(codeModel),
       loaded: loadedModels(),
       contextSize: getContextSize(),
       pendingEmbeds: pendingEmbeds(),
@@ -419,12 +480,23 @@ app.post('/api/warmup', (_req, res) => {
 app.patch(
   '/api/settings',
   wrap((req, res) => {
-    const model = String((req.body as { model?: unknown })?.model ?? '').trim()
-    if (!model) throw new HttpError(400, 'Model must not be empty')
-    if (!listModels().includes(model)) {
-      throw new HttpError(400, `Model file "${model}" is not available — pick one of the listed models.`)
+    const body = req.body as { model?: unknown; codeModel?: unknown }
+    if (body?.model !== undefined) {
+      const model = String(body.model ?? '').trim()
+      if (!model) throw new HttpError(400, 'Model must not be empty')
+      if (!listModels().includes(model)) {
+        throw new HttpError(400, `Model file "${model}" is not available — pick one of the listed models.`)
+      }
+      settings().model = model
     }
-    settings().model = model
+    if (body?.codeModel !== undefined) {
+      const codeModel = String(body.codeModel ?? '').trim()
+      if (!codeModel) throw new HttpError(400, 'Code model must not be empty')
+      if (!listCodeModels().includes(codeModel)) {
+        throw new HttpError(400, `Code model "${codeModel}" is not available — pick one of the listed models.`)
+      }
+      settings().codeModel = codeModel
+    }
     save()
     res.json({ settings: settings() })
   }),
@@ -467,9 +539,11 @@ app.delete(
 app.post(
   '/api/chats',
   wrap((req, res) => {
-    const folderId = (req.body as { folderId?: string | null })?.folderId ?? null
+    const body = req.body as { folderId?: string | null; kind?: unknown }
+    const folderId = body?.folderId ?? null
     if (folderId && !findFolder(folderId)) throw new HttpError(404, 'Folder not found')
-    res.json({ chat: toPublicChat(createChat(folderId)) })
+    const kind = body?.kind === 'code' ? 'code' : undefined
+    res.json({ chat: toPublicChat(createChat(folderId, kind)) })
   }),
 )
 
@@ -488,8 +562,38 @@ app.patch(
       if (body.folderId !== null && !findFolder(body.folderId)) throw new HttpError(404, 'Folder not found')
       chat.folderId = body.folderId
     }
+    const codeFolder = (req.body as { codeFolder?: unknown }).codeFolder
+    if (codeFolder !== undefined) {
+      if (chat.kind !== 'code') throw new HttpError(400, 'Only code chats can have a project folder')
+      if (codeFolder !== null) {
+        const p = String(codeFolder)
+        if (!isValidFolder(p)) throw new HttpError(400, 'That path is not an existing folder')
+        chat.codeFolder = p
+        if (chat.title === 'New chat') chat.title = path.basename(p)
+      } else {
+        chat.codeFolder = null
+      }
+    }
     save()
     res.json({ chat: toPublicChat(chat) })
+  }),
+)
+
+// ---------- code section ----------
+
+app.get(
+  '/api/code/browse',
+  wrap((req, res) => {
+    res.json(browseFolders(String(req.query.path ?? '')))
+  }),
+)
+
+app.get(
+  '/api/code/summary',
+  wrap((req, res) => {
+    const p = String(req.query.path ?? '')
+    if (!isValidFolder(p)) throw new HttpError(400, 'That path is not an existing folder')
+    res.json(folderSummary(p))
   }),
 )
 
@@ -710,7 +814,9 @@ app.get(
         if (m.sources?.length) {
           lines.push('**Sources:**', '')
           m.sources.forEach((s, i) =>
-            lines.push(`${i + 1}. ${s.doc}${s.section ? ` — §${s.section}` : ''} — p. ${s.page}${s.pageEnd > s.page ? `–${s.pageEnd}` : ''}`),
+            lines.push(
+              `${i + 1}. ${s.doc}${s.section ? ` — §${s.section}` : ''} — ${s.unit === 'lines' ? 'lines' : 'p.'} ${s.page}${s.pageEnd > s.page ? `–${s.pageEnd}` : ''}`,
+            ),
           )
           lines.push('')
         }
@@ -988,7 +1094,11 @@ app.post(
     if (!question) throw new HttpError(400, 'Question must not be empty')
     // Chat section = free conversation, no document retrieval; default stays docs
     const forceChat = body?.mode === 'chat'
-    const model = settings().model
+    // code chats are answered by the code model, everything else by the chat model
+    const model = chat.kind === 'code' ? (settings().codeModel ?? '') : settings().model
+    if (chat.kind === 'code' && !listCodeModels().includes(model)) {
+      throw new HttpError(503, 'No code model found — put a .gguf file into models/coding/ and pick it top right.')
+    }
     if (isGenerating()) {
       throw new HttpError(409, 'An image is being generated — the chat model is free again when it finishes.')
     }
@@ -1018,7 +1128,8 @@ app.post(
       if (!res.writableEnded) ac.abort()
     })
 
-    const { messages: promptMessages, sources, retrieved, docNames } = await buildPrompt(chat, forceChat)
+    const { messages: promptMessages, sources, retrieved, docNames } =
+      chat.kind === 'code' ? buildCodePrompt(chat) : await buildPrompt(chat, forceChat)
     // sources go out first so the client can show them while the answer streams
     res.write(JSON.stringify({ sources }) + '\n')
 

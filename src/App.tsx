@@ -6,6 +6,7 @@ import {
   ChevronDown,
   CircleAlert,
   CircleHelp,
+  CodeXml,
   FileText,
   FileUp,
   FolderOpen,
@@ -32,6 +33,7 @@ import { HelpCenter } from './components/HelpCenter'
 import { ArchitecturePanel } from './components/ArchitecturePanel'
 import { type AppView, HomeScreen } from './components/HomeScreen'
 import { ImagesPanel } from './components/ImagesPanel'
+import { FolderPicker, rememberRecentFolder } from './components/FolderPicker'
 import { Button, ConfirmDialog, type ConfirmOptions, Dropdown, InlineEdit, MenuItem } from './components/ui'
 
 const scrub = (t: string) =>
@@ -65,16 +67,21 @@ function ModelSelect({
   canUnload,
   onSelect,
   onUnload,
+  modelList,
+  installed,
 }: {
   health: Health | null
   current: string
   canUnload: boolean
   onSelect: (m: string) => void
   onUnload: () => void
+  /** override the offered models (the Code section lists models/coding/) */
+  modelList?: string[]
+  installed?: boolean
 }) {
-  const models = health?.models ?? []
+  const models = modelList ?? health?.models ?? []
   const loaded = health?.loaded ?? []
-  const missing = health ? !health.modelInstalled : false
+  const missing = health ? !(installed ?? health.modelInstalled) : false
   return (
     <Dropdown
       align="right"
@@ -139,6 +146,7 @@ function ViewSwitcher({ view, onChange }: { view: AppView; onChange: (v: AppView
   const items: Array<{ view: AppView; icon: typeof FileText; label: string }> = [
     { view: 'docs', icon: FileText, label: 'Documents' },
     { view: 'chat', icon: MessagesSquare, label: 'Chat' },
+    { view: 'code', icon: CodeXml, label: 'Code' },
     { view: 'images', icon: Images, label: 'Images' },
   ]
   return (
@@ -237,7 +245,7 @@ function DocsChip({ docs, onRemove }: { docs: DocMeta[]; onRemove: (doc: DocMeta
 }
 
 export default function App() {
-  const [settings, setSettings] = useState<Settings>({ model: '' })
+  const [settings, setSettings] = useState<Settings>({ model: '', codeModel: '' })
   const [folders, setFolders] = useState<Folder[]>([])
   const [chats, setChats] = useState<Chat[]>([])
   const [activeChatId, setActiveChatId] = useState<string | null>(null)
@@ -256,6 +264,7 @@ export default function App() {
   // the app opens on the chooser; every section stays reachable via the header switcher
   const [view, setView] = useState<AppView>('home')
   const [imagesStatus, setImagesStatus] = useState<ImagesStatus | null>(null)
+  const [folderPickerOpen, setFolderPickerOpen] = useState(false)
   // version-scoped: a new version (or a new computer) shows the intro again
   const onboardKey = 'odp-onboarded-' + __APP_VERSION__
   const [showOnboarding, setShowOnboarding] = useState(() => {
@@ -274,6 +283,8 @@ export default function App() {
   const warmedRef = useRef(false)
 
   const activeChat = chats.find((c) => c.id === activeChatId) ?? null
+  // code chats live only in the Code section; chat/docs share the normal list
+  const visibleChats = chats.filter((c) => (view === 'code' ? c.kind === 'code' : c.kind !== 'code'))
 
   useEffect(() => {
     api
@@ -355,7 +366,7 @@ export default function App() {
 
   async function ensureChat(): Promise<Chat> {
     if (activeChat) return activeChat
-    const { chat } = await api.createChat(null)
+    const { chat } = await api.createChat(null, view === 'code' ? 'code' : undefined)
     setChats((cs) => [chat, ...cs])
     setActiveChatId(chat.id)
     return chat
@@ -508,10 +519,33 @@ export default function App() {
 
   async function newChat() {
     try {
-      const { chat } = await api.createChat(null)
+      const { chat } = await api.createChat(null, view === 'code' ? 'code' : undefined)
       setChats((cs) => [chat, ...cs])
       setActiveChatId(chat.id)
       setError(null)
+    } catch (e) {
+      setError(errMsg(e))
+    }
+  }
+
+  async function selectCodeModel(codeModel: string) {
+    try {
+      await api.setCodeModel(codeModel)
+      setSettings((s) => ({ ...s, codeModel }))
+      refreshHealth()
+    } catch (e) {
+      setError(errMsg(e))
+    }
+  }
+
+  /** Attach a project folder to the active code chat (creating one if needed). */
+  async function pickCodeFolder(path: string) {
+    setFolderPickerOpen(false)
+    try {
+      const chat = await ensureChat()
+      const { chat: updated } = await api.updateChat(chat.id, { codeFolder: path })
+      setChats((cs) => cs.map((c) => (c.id === updated.id ? updated : c)))
+      rememberRecentFolder(path)
     } catch (e) {
       setError(errMsg(e))
     }
@@ -659,13 +693,21 @@ export default function App() {
     if (files.length) void handleUpload(files)
   }
 
-  const chatLike = view === 'chat' || view === 'docs'
+  const chatLike = view === 'chat' || view === 'docs' || view === 'code'
 
   // section changes clear the transient error banner — a docs upload error must
   // not resurface stale when the user comes back from Images (review finding)
   const changeView = (v: AppView) => {
     setError(null)
     setView(v)
+    // the active chat must belong to the section being entered
+    setActiveChatId((cur) => {
+      const c = chats.find((x) => x.id === cur)
+      if (!c) return cur
+      const isCode = c.kind === 'code'
+      if ((v === 'code' && !isCode) || ((v === 'chat' || v === 'docs') && isCode)) return null
+      return cur
+    })
   }
 
   return (
@@ -675,7 +717,7 @@ export default function App() {
           open={sidebarOpen}
           onClose={() => setSidebarOpen(false)}
           folders={folders}
-          chats={chats}
+          chats={visibleChats}
           activeChatId={activeChatId}
           streamingChatId={stream?.chatId ?? null}
           health={health}
@@ -743,8 +785,21 @@ export default function App() {
               <span className="px-2 text-sm font-medium text-muted-foreground">New chat</span>
             ))}
           <div className="flex-1" />
-          {chatLike && activeChat && activeChat.documents.length > 0 && (
+          {view === 'docs' && activeChat && activeChat.documents.length > 0 && (
             <DocsChip docs={activeChat.documents} onRemove={(d) => void removeDocument(d)} />
+          )}
+          {view === 'code' && (
+            <button
+              title={activeChat?.codeFolder ? activeChat.codeFolder : 'Choose the project folder to analyze'}
+              onClick={() => setFolderPickerOpen(true)}
+              className="flex h-8 max-w-64 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-muted px-3 text-xs transition-colors hover:bg-accent"
+            >
+              <CodeXml className="size-3.5 shrink-0 text-muted-foreground" />
+              <span className="min-w-0 truncate">
+                {activeChat?.codeFolder ? activeChat.codeFolder.split('/').pop() : 'Choose folder'}
+              </span>
+              <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
+            </button>
           )}
           <button
             title="Library"
@@ -776,10 +831,12 @@ export default function App() {
           </button>
           <ModelSelect
             health={health}
-            current={settings.model}
+            current={view === 'code' ? (settings.codeModel ?? '') : settings.model}
             canUnload={!stream && !uploadProgress}
-            onSelect={(m) => void selectModel(m)}
+            onSelect={(m) => void (view === 'code' ? selectCodeModel(m) : selectModel(m))}
             onUnload={() => void unloadModels()}
+            modelList={view === 'code' ? (health?.codeModels ?? []) : undefined}
+            installed={view === 'code' ? health?.codeModelInstalled : undefined}
           />
         </header>
 
@@ -820,9 +877,10 @@ export default function App() {
               error={error}
               onDismissError={() => setError(null)}
               uploading={!!uploadProgress}
-              mode={view === 'chat' ? 'chat' : 'docs'}
+              mode={view === 'code' ? 'code' : view === 'chat' ? 'chat' : 'docs'}
               onSuggest={(q) => void send(q)}
               onPickFiles={(fs) => void handleUpload(fs)}
+              onPickFolder={() => setFolderPickerOpen(true)}
             />
 
             <Composer
@@ -836,6 +894,7 @@ export default function App() {
               progress={uploadProgress}
               hasDoc={!!activeChat && activeChat.documents.length > 0}
               canAttach={view === 'docs'}
+              codeMode={view === 'code'}
             />
           </>
         )}
@@ -881,6 +940,9 @@ export default function App() {
         onClose={() => setHelpOpen(false)}
       />
       <ArchitecturePanel open={architectureOpen} onClose={() => setArchitectureOpen(false)} />
+      {folderPickerOpen && (
+        <FolderPicker onSelect={(p) => void pickCodeFolder(p)} onClose={() => setFolderPickerOpen(false)} />
+      )}
 
       {showOnboarding && (
         <div className="fixed inset-0 z-50 grid place-items-center bg-black/40 p-4">

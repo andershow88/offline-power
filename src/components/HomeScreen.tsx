@@ -1,8 +1,8 @@
-import { FileText, Images, MessagesSquare } from 'lucide-react'
+import { CodeXml, FileText, Images, MessagesSquare } from 'lucide-react'
 import type { ImagesStatus } from '../../shared/types'
 import { Logo } from './Logo'
 
-export type AppView = 'home' | 'chat' | 'docs' | 'images'
+export type AppView = 'home' | 'chat' | 'docs' | 'images' | 'code'
 
 interface HomeScreenProps {
   imagesStatus: ImagesStatus | null
@@ -35,6 +35,12 @@ export function HomeScreen({ imagesStatus, onSelect }: HomeScreenProps) {
       desc: 'Talk to the model directly — general questions, writing, brainstorming. No documents involved.',
     },
     {
+      view: 'code',
+      icon: CodeXml,
+      title: 'Code',
+      desc: 'Point at a local project folder — analyze the code, ask questions, write new code.',
+    },
+    {
       view: 'images',
       icon: Images,
       title: 'Images',
@@ -53,7 +59,7 @@ export function HomeScreen({ imagesStatus, onSelect }: HomeScreenProps) {
         <h1 className="text-xl font-semibold">Offline Document Power</h1>
         <p className="text-sm text-muted-foreground">What do you want to do? Everything stays on this computer.</p>
       </div>
-      <div className="grid w-full max-w-3xl gap-4 sm:grid-cols-3">
+      <div className="grid w-full max-w-4xl gap-4 sm:grid-cols-2 lg:grid-cols-4">
         {cards.map((c) => (
           <button
             key={c.view}

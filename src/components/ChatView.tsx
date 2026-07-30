@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Check, ChevronRight, Copy, FileText, FileUp, Info, X } from 'lucide-react'
+import { Check, ChevronRight, Copy, FileText, FileUp, FolderOpen, Info, X } from 'lucide-react'
 import type { Chat, Source } from '../../shared/types'
 import { SUPPORTED_EXTENSIONS, SUPPORTED_FORMATS_LABEL } from '../../shared/types'
 import { Button, Spinner } from './ui'
@@ -64,7 +64,14 @@ function Sources({ sources }: { sources: Source[] }) {
             <div key={i} className="rounded-lg border border-border bg-muted/50 px-3 py-2 text-xs">
               <div className="font-medium text-foreground">
                 [{i + 1}] {s.doc}
-                {s.section ? ` · §${s.section}` : ''} · {s.pageEnd > s.page ? `p. ${s.page}–${s.pageEnd}` : `p. ${s.page}`}
+                {s.section ? ` · §${s.section}` : ''} ·{' '}
+                {s.unit === 'lines'
+                  ? s.pageEnd > s.page
+                    ? `lines ${s.page}–${s.pageEnd}`
+                    : `line ${s.page}`
+                  : s.pageEnd > s.page
+                    ? `p. ${s.page}–${s.pageEnd}`
+                    : `p. ${s.page}`}
               </div>
               <div className="mt-1 line-clamp-3 whitespace-pre-wrap text-muted-foreground">{s.text}</div>
             </div>
@@ -83,16 +90,18 @@ interface ChatViewProps {
   streamThinking: string | null
   error: string | null
   uploading: boolean
-  /** 'docs' = document analysis (default experience); 'chat' = free conversation, no retrieval */
-  mode: 'chat' | 'docs'
+  /** 'docs' = document analysis; 'chat' = free conversation; 'code' = project folder */
+  mode: 'chat' | 'docs' | 'code'
   onDismissError: () => void
   onSuggest: (q: string) => void
   onPickFiles: (files: File[]) => void
+  /** Code section: open the project-folder picker */
+  onPickFolder?: () => void
 }
 
 const SUGGESTIONS = ['Summarize this document', 'What are the key points?', 'List all important dates and numbers']
 
-export function ChatView({ chat, streamText, streamThinking, error, uploading, mode, onDismissError, onSuggest, onPickFiles }: ChatViewProps) {
+export function ChatView({ chat, streamText, streamThinking, error, uploading, mode, onDismissError, onSuggest, onPickFiles, onPickFolder }: ChatViewProps) {
   const scroller = useRef<HTMLDivElement>(null)
   const endRef = useRef<HTMLDivElement>(null)
   const stick = useRef(true)
@@ -147,7 +156,28 @@ export function ChatView({ chat, streamText, streamThinking, error, uploading, m
         )}
 
         {showHero ? (
-          mode === 'chat' ? (
+          mode === 'code' ? (
+            <div className="flex min-h-[55vh] flex-col items-center justify-center text-center">
+              <Logo className="h-14 w-14 text-foreground" />
+              <h1 className="mt-5 text-xl font-semibold">Code with the model</h1>
+              {chat?.codeFolder ? (
+                <p className="mt-1.5 max-w-sm text-sm leading-relaxed text-muted-foreground">
+                  Analyzing <span className="font-medium text-foreground">{chat.codeFolder.split('/').pop()}</span> — ask
+                  about the code, request changes, or have new code written. Answers cite files and line numbers.
+                </p>
+              ) : (
+                <>
+                  <p className="mt-1.5 max-w-sm text-sm leading-relaxed text-muted-foreground">
+                    Choose a local project folder to analyze its code — or just start describing what you want to
+                    build. Everything stays on this computer.
+                  </p>
+                  <Button className="mt-5" onClick={onPickFolder}>
+                    <FolderOpen className="size-4" /> Choose folder
+                  </Button>
+                </>
+              )}
+            </div>
+          ) : mode === 'chat' ? (
             <div className="flex min-h-[55vh] flex-col items-center justify-center text-center">
               <Logo className="h-14 w-14 text-foreground" />
               <h1 className="mt-5 text-xl font-semibold">Chat with the model</h1>

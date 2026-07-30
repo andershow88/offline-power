@@ -68,11 +68,29 @@ export function listModels(): string[] {
   return [...names].sort()
 }
 
+/** Code models live in a `coding/` subfolder — never in the chat dropdown. */
+export function listCodeModels(): string[] {
+  const names = new Set<string>()
+  for (const dir of modelDirs()) {
+    try {
+      for (const f of fs.readdirSync(path.join(dir, 'coding'))) {
+        if (f.toLowerCase().endsWith('.gguf')) names.add(f)
+      }
+    } catch {
+      /* no coding folder here */
+    }
+  }
+  return [...names].sort()
+}
+
 function resolveModelPath(name: string): string | null {
   if (!name || name.includes('/') || name.includes('..')) return null
   for (const dir of modelDirs()) {
     const p = path.join(dir, name)
     if (fs.existsSync(p)) return p
+    // code models live one level down; the name itself stays a bare filename
+    const c = path.join(dir, 'coding', name)
+    if (fs.existsSync(c)) return c
   }
   return null
 }

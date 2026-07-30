@@ -43,15 +43,29 @@ export const api = {
       jsonOrError(r),
     ),
 
-  createChat: (folderId: string | null = null): Promise<{ chat: Chat }> =>
-    fetch('/api/chats', { method: 'POST', headers: JSON_H, body: JSON.stringify({ folderId }) }).then((r) =>
+  setCodeModel: (codeModel: string): Promise<{ settings: Settings }> =>
+    fetch('/api/settings', { method: 'PATCH', headers: JSON_H, body: JSON.stringify({ codeModel }) }).then((r) =>
       jsonOrError(r),
     ),
 
-  updateChat: (id: string, patch: { title?: string; folderId?: string | null }): Promise<{ chat: Chat }> =>
+  createChat: (folderId: string | null = null, kind?: 'code'): Promise<{ chat: Chat }> =>
+    fetch('/api/chats', { method: 'POST', headers: JSON_H, body: JSON.stringify({ folderId, kind }) }).then((r) =>
+      jsonOrError(r),
+    ),
+
+  updateChat: (
+    id: string,
+    patch: { title?: string; folderId?: string | null; codeFolder?: string | null },
+  ): Promise<{ chat: Chat }> =>
     fetch(`/api/chats/${id}`, { method: 'PATCH', headers: JSON_H, body: JSON.stringify(patch) }).then((r) =>
       jsonOrError(r),
     ),
+
+  browseFolders: (path: string): Promise<{ path: string; parent: string | null; home: string; dirs: string[]; hasCode: boolean }> =>
+    fetch(`/api/code/browse?path=${encodeURIComponent(path)}`).then((r) => jsonOrError(r)),
+
+  folderSummary: (path: string): Promise<{ files: number; lines: number; bytes: number; truncated: boolean }> =>
+    fetch(`/api/code/summary?path=${encodeURIComponent(path)}`).then((r) => jsonOrError(r)),
 
   deleteChat: (id: string): Promise<void> =>
     fetch(`/api/chats/${id}`, { method: 'DELETE' }).then((r) => jsonOrError(r)),

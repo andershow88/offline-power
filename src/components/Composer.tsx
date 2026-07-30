@@ -18,6 +18,8 @@ interface ComposerProps {
   hasDoc: boolean
   /** false in the Chat section — free conversation has no document attach */
   canAttach: boolean
+  /** Code section: coding placeholder text */
+  codeMode?: boolean
 }
 
 export function Composer({
@@ -31,6 +33,7 @@ export function Composer({
   progress,
   hasDoc,
   canAttach,
+  codeMode,
 }: ComposerProps) {
   const ta = useRef<HTMLTextAreaElement>(null)
   const fileRef = useRef<HTMLInputElement>(null)
@@ -60,11 +63,13 @@ export function Composer({
               }
             }}
             placeholder={
-              !canAttach
-                ? 'Ask anything…'
-                : hasDoc
-                  ? 'Ask about the document…'
-                  : 'Upload a document or just ask something…'
+              codeMode
+                ? 'Ask about the code, or describe what to build…'
+                : !canAttach
+                  ? 'Ask anything…'
+                  : hasDoc
+                    ? 'Ask about the document…'
+                    : 'Upload a document or just ask something…'
             }
             className="max-h-56 w-full resize-none bg-transparent px-4 pb-1 pt-3.5 text-[15px] outline-none placeholder:text-muted-foreground"
           />

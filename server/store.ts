@@ -28,9 +28,10 @@ const FILE = path.join(DATA_DIR, 'store.json')
 // Default for FRESH installs only — an existing store's saved model choice wins.
 // Smallest capable model, so the app works on 8 GB Windows machines out of the box.
 const DEFAULT_MODEL = 'qwen3-1.7b-param.gguf'
+// Code section default: the smaller of the two coder models (models/coding/).
+const DEFAULT_CODE_MODEL = 'qwen2.5-coder-14b.gguf'
 
-
-let data: StoreData = { settings: { model: DEFAULT_MODEL }, folders: [], chats: [] }
+let data: StoreData = { settings: { model: DEFAULT_MODEL, codeModel: DEFAULT_CODE_MODEL }, folders: [], chats: [] }
 
 export function load(): void {
   if (!fs.existsSync(FILE)) return
@@ -134,6 +135,8 @@ export function getData(): StoreData {
 }
 
 export function settings(): Settings {
+  // stores written by older versions predate the code section
+  data.settings.codeModel ??= DEFAULT_CODE_MODEL
   return data.settings
 }
 
@@ -141,7 +144,7 @@ export function findChat(id: string): StoredChat | undefined {
   return data.chats.find((c) => c.id === id)
 }
 
-export function createChat(folderId: string | null): StoredChat {
+export function createChat(folderId: string | null, kind?: 'code'): StoredChat {
   const now = Date.now()
   const chat: StoredChat = {
     id: rid(),
@@ -151,6 +154,7 @@ export function createChat(folderId: string | null): StoredChat {
     updatedAt: now,
     documents: [],
     messages: [],
+    ...(kind === 'code' ? { kind, codeFolder: null } : {}),
   }
   data.chats.unshift(chat)
   save()
