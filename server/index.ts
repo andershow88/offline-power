@@ -979,15 +979,21 @@ app.post(
       {
         role: 'system',
         content:
-          'You write prompts for a text-to-image model. Turn the user\'s idea into ONE detailed English image prompt: subject, setting, composition, lighting, mood, style/medium. Translate non-English ideas to English. Reply with the prompt text only — no quotes, no explanations, no line breaks.',
+          'You write prompts for a text-to-image model. Turn the user\'s idea into ONE detailed English image prompt: subject, setting, composition, lighting, mood, style/medium. If the idea is already a detailed prompt, refine and improve it further. Translate non-English ideas to English. Reply with the prompt text only — no quotes, no explanations, no line breaks.',
       },
       { role: 'user', content: text },
     ]
-    let out = ''
-    for await (const ev of chatStream(model, messages, ac.signal)) {
-      if (ev.delta) out += ev.delta
+    // reasoning off: small thinking models can burn their entire output on
+    // thought and answer nothing (reported: second enhance in a row failed) —
+    // and if a run still comes back empty, one silent retry before erroring
+    let prompt = ''
+    for (let attempt = 0; attempt < 2 && !prompt && !ac.signal.aborted; attempt++) {
+      let out = ''
+      for await (const ev of chatStream(model, messages, ac.signal, { thoughtTokens: 0, maxTokens: 500 })) {
+        if (ev.delta) out += ev.delta
+      }
+      prompt = scrubThinking(out).replace(/\s+/g, ' ').trim()
     }
-    const prompt = scrubThinking(out).replace(/\s+/g, ' ').trim()
     if (!prompt) throw new HttpError(502, 'The model returned no usable prompt — try again.')
     res.json({ prompt: prompt.slice(0, MAX_PROMPT_CHARS) })
   }),

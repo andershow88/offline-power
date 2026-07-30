@@ -355,10 +355,18 @@ export interface StreamEvent {
   thought?: string
 }
 
+export interface ChatStreamOptions {
+  /** 0 disables reasoning entirely — for micro-tasks that must answer directly */
+  thoughtTokens?: number
+  maxTokens?: number
+  temperature?: number
+}
+
 export async function* chatStream(
   modelName: string,
   messages: ChatMessage[],
   signal: AbortSignal,
+  opts: ChatStreamOptions = {},
 ): AsyncGenerator<StreamEvent> {
   if (state.busy) throw new Error('The model is already answering another question — try again in a moment.')
   state.busy = true
@@ -400,9 +408,9 @@ export async function* chatStream(
     const promptDone = session
       .prompt(last.content, {
         signal,
-        budgets: { thoughtTokens: 1024 }, // enough for grounded QA; bounds worst-case wait
-        maxTokens: 4096, // generous answer cap — a runaway can no longer fill the context
-        temperature: 0.3,
+        budgets: { thoughtTokens: opts.thoughtTokens ?? 1024 }, // enough for grounded QA; bounds worst-case wait
+        maxTokens: opts.maxTokens ?? 4096, // generous answer cap — a runaway can no longer fill the context
+        temperature: opts.temperature ?? 0.3,
         onResponseChunk: (chunk) => {
           if (chunk.type === 'segment') {
             // thought/comment segments — never part of the answer
