@@ -49,7 +49,7 @@ function fatal(e: unknown): void {
   const message = e instanceof Error ? (e.stack ?? e.message) : String(e)
   console.error('[startup]', message)
   try {
-    dialog.showErrorBox('Offline Document Power could not start', message)
+    dialog.showErrorBox('BüttiMind could not start', message)
   } catch {
     /* dialog unavailable before ready */
   }
@@ -57,6 +57,12 @@ function fatal(e: unknown): void {
 }
 
 async function start(): Promise<void> {
+  // Display name only — app.setName() is deliberately NOT used: the internal
+  // name keeps the userData folder (offlinedocumentpower) and with it every
+  // existing chat, document, image and model.
+  if (process.platform === 'darwin') {
+    app.setAboutPanelOptions({ applicationName: 'BüttiMind - Local AI Studio' })
+  }
   const userData = app.getPath('userData')
   const storeDir = path.join(userData, 'data')
   const userModels = path.join(userData, 'models')
@@ -115,7 +121,7 @@ async function start(): Promise<void> {
     win = new BrowserWindow({
       width: 1280,
       height: 840,
-      title: 'Offline Document Power',
+      title: 'BüttiMind - Local AI Studio',
       backgroundColor: '#18181b',
       icon,
       webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },

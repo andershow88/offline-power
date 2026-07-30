@@ -236,7 +236,7 @@ const TOP_K = 8
  * Byte-stable across every turn and every chat — document content never enters
  * the system message, so the KV prefix it occupies always matches.
  */
-const SYSTEM_PROMPT = `You are Offline Document Power, a private document-analysis assistant that runs fully offline on the user's computer.
+const SYSTEM_PROMPT = `You are BüttiMind, a private AI assistant that runs fully offline on the user's computer.
 
 General rules:
 - Answer in the language the user writes in.
@@ -880,7 +880,7 @@ app.post(
       {
         role: 'system',
         content:
-          'You are the built-in help assistant of Offline Document Power. Answer ONLY from the help articles and the current status below, briefly and in plain language. If they do not cover the question, say so and point to the closest relevant topic. Never invent features.\n\nCurrent status:\n' +
+          'You are the built-in help assistant of BüttiMind. Answer ONLY from the help articles and the current status below, briefly and in plain language. If they do not cover the question, say so and point to the closest relevant topic. Never invent features.\n\nCurrent status:\n' +
           snapshot +
           '\n\n' +
           context,

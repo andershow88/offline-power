@@ -56,7 +56,11 @@ export function HomeScreen({ imagesStatus, onSelect }: HomeScreenProps) {
     <div className="flex flex-1 flex-col items-center justify-center gap-8 overflow-y-auto p-8">
       <div className="flex flex-col items-center gap-3">
         <Logo className="size-12" />
-        <h1 className="text-xl font-semibold">Offline Document Power</h1>
+        {/* the ONLY place the name is stacked: title + smaller subtitle */}
+        <div className="flex flex-col items-center gap-0.5">
+          <h1 className="text-xl font-semibold">BüttiMind</h1>
+          <p className="text-sm font-medium tracking-wide text-muted-foreground">Local AI Studio</p>
+        </div>
         <p className="text-sm text-muted-foreground">What do you want to do? Everything stays on this computer.</p>
       </div>
       <div className="grid w-full max-w-4xl gap-4 sm:grid-cols-2 lg:grid-cols-4">

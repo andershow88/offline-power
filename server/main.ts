@@ -5,7 +5,7 @@ import { flushStats } from './stats'
 const PORT = Number(process.env.PORT) || 5175
 
 const server = app.listen(PORT, '127.0.0.1', () => {
-  console.log(`\n  📄 Offline Document Power → http://localhost:${PORT}\n`)
+  console.log(`\n  📄 BüttiMind - Local AI Studio → http://localhost:${PORT}\n`)
 })
 
 server.on('error', (e: NodeJS.ErrnoException) => {

@@ -548,7 +548,7 @@ export function Sidebar(props: SidebarProps) {
       <div className="flex items-center justify-between px-3 pb-1 pt-3">
         <span className="flex min-w-0 items-center gap-2 text-[13px] font-semibold">
           <Logo className="h-[18px] w-[18px] text-foreground" />
-          <span className="truncate">Offline Document Power</span>
+          <span className="truncate">BüttiMind - Local AI Studio</span>
         </span>
         <button
           title="Hide sidebar"
@@ -755,7 +755,7 @@ export function Sidebar(props: SidebarProps) {
             <div className="flex items-center gap-3">
               <Logo className="h-9 w-9 text-foreground" />
               <div>
-                <div className="text-sm font-semibold">Offline Document Power</div>
+                <div className="text-sm font-semibold">BüttiMind - Local AI Studio</div>
                 <div className="text-xs text-muted-foreground">Version {__APP_VERSION__} - {__BUILD_DATE__}</div>
               </div>
             </div>
@@ -770,7 +770,7 @@ export function Sidebar(props: SidebarProps) {
             </div>
             <div className="mt-4 flex items-end justify-between gap-3">
               <div className="text-[11px] leading-relaxed text-muted-foreground">
-                Copyright © 2026 Offline Document Power
+                Copyright © 2026 BüttiMind
                 <br />
                 Anderson Büttenbender
               </div>

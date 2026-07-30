@@ -17,7 +17,7 @@ export function Logo({ className }: { className?: string }) {
   const spark = 'M43 29C44 36 47 39 54 40C47 41 44 44 43 51C42 44 39 41 32 40C39 39 42 36 43 29Z'
 
   return (
-    <svg viewBox="0 0 64 64" className={cx('shrink-0', className)} role="img" aria-label="Offline Document Power">
+    <svg viewBox="0 0 64 64" className={cx('shrink-0', className)} role="img" aria-label="BüttiMind">
       <mask id={maskId} maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
         <rect width="64" height="64" fill="#000" />
         <path d={body} fill="#fff" />

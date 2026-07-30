@@ -1,13 +1,15 @@
-# Offline Document Power
+# BüttiMind - Local AI Studio
+
+*(formerly "Offline Document Power" — the internal identifier keeps that name so existing data folders stay valid)*
 
 A private, fully offline document-analysis app. Upload PDF/DOCX/TXT/MD files and chat about them — powered by a **built-in llama.cpp engine** with the model embedded. Nothing ever leaves your computer, and the target computer needs no other software.
 
 ## Desktop app (the installer)
 
 - **macOS** (build on this Mac):
-  `npm run dist:mac` → `dist-release/Offline Document Power-…-arm64.dmg` (~9.8 GB, all three models + embedder included)
+  `npm run dist:mac` → `dist-release/BuettiMind-…-arm64.dmg` (~9.8 GB, all three models + embedder included)
 - **Windows** (one-time build on any Windows PC): install [Node.js LTS](https://nodejs.org), copy this project folder over (include `models/`, skip `node_modules/` and `dist-release/`), then:
-  `npm install && npm run dist:win` → `dist-release/Offline Document Power Setup ….exe`
+  `npm install && npm run dist:win` → `dist-release/BuettiMind Setup ….exe`
   **Important:** the build must run on Windows and `npm install` must run there too (never copy `node_modules/` from the Mac) — that install step fetches the Windows AI-engine binaries. A Windows installer built on the Mac would ship without an engine and could not answer questions.
 
 Disk space needed to build: about 9 GB for `models/`, ~0.7 GB for `node_modules/`, and ~18 GB for `dist-release/` (the unpacked app and the DMG each contain a full copy of the model). Budget roughly **30 GB free** for a build, and delete `dist-release/` when you no longer need the installer.
@@ -19,8 +21,8 @@ First open on another computer (the app is unsigned):
 
 Where the installed app keeps things:
 
-- Chats/settings: the per-user data folder (macOS: `~/Library/Application Support/Offline Document Power/data`)
-- Extra models: drop additional `.gguf` files into `…/Offline Document Power/models`
+- Chats/settings: the per-user data folder (macOS: `~/Library/Application Support/offlinedocumentpower/data`)
+- Extra models: drop additional `.gguf` files into `…/offlinedocumentpower/models`
 
 Run the desktop shell without packaging (development): `npm run app`
 
@@ -52,7 +54,7 @@ The app opens on a start screen with four sections (switchable anytime from the 
 
 - **Documents** — the core experience: upload files, ask, verify citations.
 - **Chat** — free conversation with the model; documents are never searched here.
-- **Code** *(Mac only)* — point a chat at a local project folder: the folder is scanned per question (ignoring `node_modules`, `.git`, build output, binaries; caps 2,000 files / 24 MB), chunked by lines and searched with the identifier-aware BM25 index; answers cite `file` + line ranges with a verifiable Sources panel. Small projects go to the model whole. Code models live in `models/coding/` (never bundled, never in the chat dropdown): `qwen2.5-coder-14b.gguf` (default) and `qwen3-coder-30b.gguf` — imported from Ollama blobs via APFS clone into the user models folder. Code chats are regular chats with `kind: 'code'` + `codeFolder`, so folders/search/export all work; the engine's one-model rule swaps chat↔code models automatically.
+- **Code** *(Mac only)* — point a chat at a local project folder: the folder is scanned per question (ignoring `node_modules`, `.git`, build output, binaries; caps 2,000 files / 24 MB), chunked by lines and searched with the identifier-aware BM25 index; answers cite `file` + line ranges with a verifiable Sources panel. Small projects go to the model whole. Code models live in `models/coding/` (never bundled, never in the chat dropdown): `qwen2.5-coder-14b.gguf` (default) and `qwen3-coder-30b.gguf` — imported from Ollama blobs via APFS clone into the user models folder. Code chats are regular chats with `section: 'code'` + `codeFolder`, so folders/search/export all work; the engine's one-model rule swaps chat↔code models automatically.
 - **Images** *(Mac only)* — offline text-to-image generation. Uses a locally installed [Ollama](https://ollama.com) as the image engine (`ollama pull x/z-image-turbo` and/or `x/flux2-klein:4b`); the section detects it on `127.0.0.1` and hides behind a setup explainer otherwise. The app enforces a strict one-model rule: the chat model is freed before a generation, the image model right after it (`keep_alive: 0`) — the two never sit in memory together. Images land in `data/images/<month>/` with a manifest and the prompt embedded in the PNG; the Dashboard tracks count, timing and disk usage.
 
 ## Branding

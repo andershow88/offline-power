@@ -1,6 +1,9 @@
 appId: com.andersonbuettenbender.offlinedocumentpower
-productName: Offline Document Power
-copyright: "Copyright © 2026 Offline Document Power\nAnderson Büttenbender"
+# BuettiMind (ASCII) names the .app/.dmg files; the DISPLAY name everywhere is
+# "BüttiMind - Local AI Studio" (extendInfo below + in-app strings). package.json
+# "name" stays offlinedocumentpower so the userData folder — and all data — survives.
+productName: BuettiMind
+copyright: "Copyright © 2026 BüttiMind\nAnderson Büttenbender"
 directories:
   output: dist-release
 files:
@@ -27,6 +30,10 @@ mac:
   category: public.app-category.productivity
   identity: null
   icon: build/icon.icns
+  extendInfo:
+    # what the Dock and Finder show (the file on disk stays BuettiMind.app)
+    CFBundleDisplayName: "BüttiMind - Local AI Studio"
+    CFBundleName: "BüttiMind"
 win:
   target:
     - target: nsis
