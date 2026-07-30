@@ -31,9 +31,11 @@ mac:
   identity: null
   icon: build/icon.icns
   extendInfo:
-    # what the Dock and Finder show (the file on disk stays BuettiMind.app)
+    # what the Dock and Finder show (the file on disk stays BuettiMind.app).
+    # CFBundleName must NOT be overridden: Electron locates its helper apps by
+    # that exact name ("<CFBundleName> Helper.app"), and those files are ASCII —
+    # an umlaut there crashed the app at launch ("Unable to find helper app").
     CFBundleDisplayName: "BüttiMind - Local AI Studio"
-    CFBundleName: "BüttiMind"
 win:
   target:
     - target: nsis
