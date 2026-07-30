@@ -20,7 +20,7 @@ import {
   SquarePen,
   X,
 } from 'lucide-react'
-import type { Chat, DocMeta, Folder, Health, ImagesStatus, Message, Settings, Source } from '../shared/types'
+import type { Chat, DocMeta, Folder, Health, ImagesStatus, Message, Section, Settings, Source } from '../shared/types'
 import { MAX_DOCS_PER_CHAT, SUPPORTED_EXTENSIONS, SUPPORTED_FORMATS_LABEL } from '../shared/types'
 import { api } from './lib/api'
 import { displayModel, errMsg, isAbortError } from './lib/util'
@@ -283,8 +283,11 @@ export default function App() {
   const warmedRef = useRef(false)
 
   const activeChat = chats.find((c) => c.id === activeChatId) ?? null
-  // code chats live only in the Code section; chat/docs share the normal list
-  const visibleChats = chats.filter((c) => (view === 'code' ? c.kind === 'code' : c.kind !== 'code'))
+  // every section owns its history exclusively — chats AND folders never leak
+  // into another section's sidebar
+  const section: Section = view === 'chat' ? 'chat' : view === 'code' ? 'code' : 'docs'
+  const visibleChats = chats.filter((c) => c.section === section)
+  const visibleFolders = folders.filter((f) => f.section === section)
 
   useEffect(() => {
     api
@@ -366,7 +369,7 @@ export default function App() {
 
   async function ensureChat(): Promise<Chat> {
     if (activeChat) return activeChat
-    const { chat } = await api.createChat(null, view === 'code' ? 'code' : undefined)
+    const { chat } = await api.createChat(null, section)
     setChats((cs) => [chat, ...cs])
     setActiveChatId(chat.id)
     return chat
@@ -432,7 +435,6 @@ export default function App() {
       await api.ask(
         chat.id,
         q,
-        view === 'chat' ? 'chat' : 'docs',
         ac.signal,
         (d) => {
           acc += d
@@ -519,7 +521,7 @@ export default function App() {
 
   async function newChat() {
     try {
-      const { chat } = await api.createChat(null, view === 'code' ? 'code' : undefined)
+      const { chat } = await api.createChat(null, section)
       setChats((cs) => [chat, ...cs])
       setActiveChatId(chat.id)
       setError(null)
@@ -606,7 +608,7 @@ export default function App() {
 
   async function createFolder(name: string) {
     try {
-      const { folder } = await api.createFolder(name)
+      const { folder } = await api.createFolder(name, section)
       setFolders((fs) => [...fs, folder])
     } catch (e) {
       setError(errMsg(e))
@@ -701,13 +703,13 @@ export default function App() {
     setError(null)
     setView(v)
     // the active chat must belong to the section being entered
-    setActiveChatId((cur) => {
-      const c = chats.find((x) => x.id === cur)
-      if (!c) return cur
-      const isCode = c.kind === 'code'
-      if ((v === 'code' && !isCode) || ((v === 'chat' || v === 'docs') && isCode)) return null
-      return cur
-    })
+    const target: Section | null = v === 'chat' ? 'chat' : v === 'code' ? 'code' : v === 'docs' ? 'docs' : null
+    if (target) {
+      setActiveChatId((cur) => {
+        const c = chats.find((x) => x.id === cur)
+        return c && c.section !== target ? null : cur
+      })
+    }
   }
 
   return (
@@ -716,7 +718,7 @@ export default function App() {
         <Sidebar
           open={sidebarOpen}
           onClose={() => setSidebarOpen(false)}
-          folders={folders}
+          folders={visibleFolders}
           chats={visibleChats}
           activeChatId={activeChatId}
           streamingChatId={stream?.chatId ?? null}

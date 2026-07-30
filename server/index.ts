@@ -4,7 +4,7 @@ import path from 'node:path'
 import express, { type NextFunction, type Request, type Response } from 'express'
 import { HttpError } from './errors'
 import { logicalPages, parseDocument } from './parse'
-import { MAX_DOCS_PER_CHAT, type Source } from '../shared/types'
+import { MAX_DOCS_PER_CHAT, type Section, type Source } from '../shared/types'
 import {
   type ChatMessage,
   chatStream,
@@ -14,6 +14,7 @@ import {
   listCodeModels,
   listModels,
   loadedModels,
+  modelSizeGb,
   unloadAll,
   warmup,
 } from './engine'
@@ -504,12 +505,16 @@ app.patch(
 
 // ---------- folders ----------
 
+const SECTIONS = new Set(['chat', 'docs', 'code'])
+
 app.post(
   '/api/folders',
   wrap((req, res) => {
-    const name = String((req.body as { name?: unknown })?.name ?? '').trim()
+    const body = req.body as { name?: unknown; section?: unknown }
+    const name = String(body?.name ?? '').trim()
     if (!name) throw new HttpError(400, 'Folder name must not be empty')
-    res.json({ folder: createFolder(name.slice(0, 60)) })
+    const section = SECTIONS.has(body?.section as string) ? (body.section as Section) : 'docs'
+    res.json({ folder: createFolder(name.slice(0, 60), section) })
   }),
 )
 
@@ -539,11 +544,11 @@ app.delete(
 app.post(
   '/api/chats',
   wrap((req, res) => {
-    const body = req.body as { folderId?: string | null; kind?: unknown }
+    const body = req.body as { folderId?: string | null; section?: unknown }
     const folderId = body?.folderId ?? null
     if (folderId && !findFolder(folderId)) throw new HttpError(404, 'Folder not found')
-    const kind = body?.kind === 'code' ? 'code' : undefined
-    res.json({ chat: toPublicChat(createChat(folderId, kind)) })
+    const section = SECTIONS.has(body?.section as string) ? (body.section as Section) : 'docs'
+    res.json({ chat: toPublicChat(createChat(folderId, section)) })
   }),
 )
 
@@ -564,7 +569,7 @@ app.patch(
     }
     const codeFolder = (req.body as { codeFolder?: unknown }).codeFolder
     if (codeFolder !== undefined) {
-      if (chat.kind !== 'code') throw new HttpError(400, 'Only code chats can have a project folder')
+      if (chat.section !== 'code') throw new HttpError(400, 'Only code chats can have a project folder')
       if (codeFolder !== null) {
         const p = String(codeFolder)
         if (!isValidFolder(p)) throw new HttpError(400, 'That path is not an existing folder')
@@ -617,6 +622,9 @@ app.post(
   express.raw({ type: () => true, limit: MAX_UPLOAD }),
   wrap(async (req, res) => {
     const chat = mustChat(req.params.id)
+    // documents belong to the Documents section only — the other sections must
+    // never silently accumulate uploads
+    if (chat.section !== 'docs') throw new HttpError(400, 'Documents can only be attached in the Documents section')
     if (chat.documents.length >= MAX_DOCS_PER_CHAT) {
       throw new HttpError(
         400,
@@ -951,11 +959,20 @@ app.post(
       if (!res.writableEnded) ac.abort()
     })
     if (res.destroyed) return
-    const model = settings().model
+    // Enhancing is a micro-task — it must never pull a huge model into memory.
+    // Use whatever chat model is already loaded; otherwise the smallest one on
+    // disk (a user-selected 18 GB experiment once made this route fail).
+    const chatModels = listModels()
+    if (!chatModels.length) throw new HttpError(503, 'No chat model found — one is needed to enhance prompts.')
+    const alreadyLoaded = loadedModels()[0]?.name
+    const model =
+      alreadyLoaded && chatModels.includes(alreadyLoaded)
+        ? alreadyLoaded
+        : chatModels.reduce((a, b) => (modelSizeGb(a) <= modelSizeGb(b) ? a : b))
     try {
       await ensureReady(model)
     } catch (e) {
-      throw new HttpError(503, e instanceof Error ? e.message : 'Model could not be loaded')
+      throw new HttpError(503, `Prompt enhancement failed: ${e instanceof Error ? e.message : 'model could not be loaded'}`)
     }
     if (ac.signal.aborted) return
     const messages: ChatMessage[] = [
@@ -1089,14 +1106,15 @@ app.post(
   '/api/chats/:id/ask',
   wrap(async (req, res) => {
     const chat = mustChat(req.params.id)
-    const body = req.body as { question?: unknown; mode?: unknown }
+    const body = req.body as { question?: unknown }
     const question = String(body?.question ?? '').trim()
     if (!question) throw new HttpError(400, 'Question must not be empty')
-    // Chat section = free conversation, no document retrieval; default stays docs
-    const forceChat = body?.mode === 'chat'
+    // behavior follows the chat's OWN section, not a client hint — a chat can
+    // never change character by being asked from the wrong screen
+    const forceChat = chat.section === 'chat'
     // code chats are answered by the code model, everything else by the chat model
-    const model = chat.kind === 'code' ? (settings().codeModel ?? '') : settings().model
-    if (chat.kind === 'code' && !listCodeModels().includes(model)) {
+    const model = chat.section === 'code' ? (settings().codeModel ?? '') : settings().model
+    if (chat.section === 'code' && !listCodeModels().includes(model)) {
       throw new HttpError(503, 'No code model found — put a .gguf file into models/coding/ and pick it top right.')
     }
     if (isGenerating()) {
@@ -1129,7 +1147,7 @@ app.post(
     })
 
     const { messages: promptMessages, sources, retrieved, docNames } =
-      chat.kind === 'code' ? buildCodePrompt(chat) : await buildPrompt(chat, forceChat)
+      chat.section === 'code' ? buildCodePrompt(chat) : await buildPrompt(chat, forceChat)
     // sources go out first so the client can show them while the answer streams
     res.write(JSON.stringify({ sources }) + '\n')
 

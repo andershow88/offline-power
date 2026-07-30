@@ -83,6 +83,17 @@ export function listCodeModels(): string[] {
   return [...names].sort()
 }
 
+/** On-disk size of a model in GB, 0 when it cannot be found. */
+export function modelSizeGb(name: string): number {
+  const p = resolveModelPath(name)
+  if (!p) return 0
+  try {
+    return fs.statSync(p).size / 1e9
+  } catch {
+    return 0
+  }
+}
+
 function resolveModelPath(name: string): string | null {
   if (!name || name.includes('/') || name.includes('..')) return null
   for (const dir of modelDirs()) {

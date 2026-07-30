@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { randomUUID } from 'node:crypto'
-import type { Chat, DocMeta, Folder, Message, Settings } from '../shared/types'
+import type { Chat, DocMeta, Folder, Message, Section, Settings } from '../shared/types'
 
 /**
  * `text` only exists on legacy entries from before the retrieval layer; the
@@ -83,6 +83,8 @@ export function load(): void {
     }
     delete c.document
   }
+  const folders = (Array.isArray(raw.folders) ? raw.folders : []) as Folder[]
+  migrateSections(chats, folders)
 
   // Tolerate a hand-edited or foreign settings block, and migrate Ollama-era
   // model tags (e.g. "qwen3:14b") to .gguf file names.
@@ -90,7 +92,30 @@ export function load(): void {
   const model =
     typeof storedModel === 'string' && storedModel.toLowerCase().endsWith('.gguf') ? storedModel : DEFAULT_MODEL
 
-  data = { settings: { model }, folders: Array.isArray(raw.folders) ? raw.folders : [], chats }
+  data = { settings: { model }, folders, chats }
+}
+
+/**
+ * One-time section migration for stores written before the app split into
+ * sections. Pure and exported for tests. Rules: an explicit section wins;
+ * legacy `kind: 'code'` → code; chats with documents → docs; plain
+ * conversations → chat. Pre-section folders were created around document
+ * work, so they land in docs.
+ */
+export function migrateSections(
+  chats: Array<StoredChat & { kind?: string }>,
+  folders: Array<Folder & { section?: string }>,
+): void {
+  const valid = new Set(['chat', 'docs', 'code'])
+  for (const c of chats) {
+    if (!valid.has(c.section as string)) {
+      c.section = c.kind === 'code' ? 'code' : c.documents.length > 0 ? 'docs' : 'chat'
+    }
+    delete c.kind
+  }
+  for (const f of folders) {
+    if (!valid.has(f.section as string)) f.section = 'docs'
+  }
 }
 
 let timer: NodeJS.Timeout | null = null
@@ -144,7 +169,7 @@ export function findChat(id: string): StoredChat | undefined {
   return data.chats.find((c) => c.id === id)
 }
 
-export function createChat(folderId: string | null, kind?: 'code'): StoredChat {
+export function createChat(folderId: string | null, section: Section): StoredChat {
   const now = Date.now()
   const chat: StoredChat = {
     id: rid(),
@@ -154,7 +179,8 @@ export function createChat(folderId: string | null, kind?: 'code'): StoredChat {
     updatedAt: now,
     documents: [],
     messages: [],
-    ...(kind === 'code' ? { kind, codeFolder: null } : {}),
+    section,
+    ...(section === 'code' ? { codeFolder: null } : {}),
   }
   data.chats.unshift(chat)
   save()
@@ -172,8 +198,8 @@ export function findFolder(id: string): Folder | undefined {
   return data.folders.find((f) => f.id === id)
 }
 
-export function createFolder(name: string): Folder {
-  const folder: Folder = { id: rid(), name, createdAt: Date.now() }
+export function createFolder(name: string, section: Section): Folder {
+  const folder: Folder = { id: rid(), name, createdAt: Date.now(), section }
   data.folders.push(folder)
   save()
   return folder

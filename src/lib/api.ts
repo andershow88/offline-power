@@ -1,12 +1,12 @@
 import type {
   AppState,
-  AskMode,
   Chat,
   Folder,
   Health,
   ImageMeta,
   ImagesStatus,
   LoadedModel,
+  Section,
   Settings,
   Source,
 } from '../../shared/types'
@@ -48,8 +48,8 @@ export const api = {
       jsonOrError(r),
     ),
 
-  createChat: (folderId: string | null = null, kind?: 'code'): Promise<{ chat: Chat }> =>
-    fetch('/api/chats', { method: 'POST', headers: JSON_H, body: JSON.stringify({ folderId, kind }) }).then((r) =>
+  createChat: (folderId: string | null, section: Section): Promise<{ chat: Chat }> =>
+    fetch('/api/chats', { method: 'POST', headers: JSON_H, body: JSON.stringify({ folderId, section }) }).then((r) =>
       jsonOrError(r),
     ),
 
@@ -70,8 +70,8 @@ export const api = {
   deleteChat: (id: string): Promise<void> =>
     fetch(`/api/chats/${id}`, { method: 'DELETE' }).then((r) => jsonOrError(r)),
 
-  createFolder: (name: string): Promise<{ folder: Folder }> =>
-    fetch('/api/folders', { method: 'POST', headers: JSON_H, body: JSON.stringify({ name }) }).then((r) =>
+  createFolder: (name: string, section: Section): Promise<{ folder: Folder }> =>
+    fetch('/api/folders', { method: 'POST', headers: JSON_H, body: JSON.stringify({ name, section }) }).then((r) =>
       jsonOrError(r),
     ),
 
@@ -98,11 +98,11 @@ export const api = {
   unload: (): Promise<{ loaded: LoadedModel[] }> =>
     fetch('/api/unload', { method: 'POST' }).then((r) => jsonOrError(r)),
 
-  /** Stream an answer. Resolves when generation finishes; throws on server error or abort. */
+  /** Stream an answer. Resolves when generation finishes; throws on server error or abort.
+   *  Routing (docs retrieval / free chat / code) follows the chat's own section server-side. */
   ask: async (
     chatId: string,
     question: string,
-    mode: AskMode,
     signal: AbortSignal,
     onDelta: (delta: string) => void,
     onSources?: (sources: Source[]) => void,
@@ -111,7 +111,7 @@ export const api = {
     const r = await fetch(`/api/chats/${chatId}/ask`, {
       method: 'POST',
       headers: JSON_H,
-      body: JSON.stringify({ question, mode }),
+      body: JSON.stringify({ question }),
       signal,
     })
     if (!r.ok || !r.body) {

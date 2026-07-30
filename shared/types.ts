@@ -37,6 +37,9 @@ export interface DocMeta {
   uploadedAt: number
 }
 
+/** Sections that own chats and folders — each keeps its history strictly to itself. */
+export type Section = 'chat' | 'docs' | 'code'
+
 export interface Chat {
   id: string
   title: string
@@ -45,8 +48,8 @@ export interface Chat {
   updatedAt: number
   documents: DocMeta[]
   messages: Message[]
-  /** 'code' = lives in the Code section, answered by the code model */
-  kind?: 'code'
+  /** the section this chat belongs to — it never appears anywhere else */
+  section: Section
   /** absolute path of the project folder a code chat analyzes */
   codeFolder?: string | null
 }
@@ -55,6 +58,8 @@ export interface Folder {
   id: string
   name: string
   createdAt: number
+  /** the section this folder belongs to — mirrors Chat.section */
+  section: Section
 }
 
 export interface Settings {
@@ -93,9 +98,6 @@ export interface Health {
   /** documents still waiting to be embedded for search */
   pendingEmbeds?: number
 }
-
-/** How a question should be routed: free chat or document analysis. */
-export type AskMode = 'chat' | 'docs'
 
 /** One image model offered by the local image backend. */
 export interface ImageModelInfo {
