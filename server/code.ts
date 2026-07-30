@@ -26,6 +26,23 @@ const CODE_EXTENSIONS = new Set([
 /** Extension-less files that are still code/config. */
 const CODE_FILENAMES = new Set(['makefile', 'dockerfile', 'rakefile', 'gemfile', 'procfile', 'justfile', 'cmakelists.txt'])
 
+/**
+ * Extensions that are certainly binary — skipped without even opening them.
+ * Everything else is probed by CONTENT: any readable text file counts as code,
+ * no matter how exotic its extension (or none at all).
+ */
+const BINARY_EXTENSIONS = new Set([
+  'png', 'jpg', 'jpeg', 'gif', 'bmp', 'webp', 'ico', 'icns', 'svgz', 'heic', 'tiff', 'psd',
+  'mp3', 'wav', 'flac', 'ogg', 'm4a', 'aac', 'mp4', 'mov', 'avi', 'mkv', 'webm',
+  'zip', 'tar', 'gz', 'bz2', 'xz', 'zst', '7z', 'rar', 'dmg', 'iso', 'jar', 'war',
+  'exe', 'dll', 'so', 'dylib', 'a', 'o', 'obj', 'bin', 'class', 'pyc', 'pyo', 'wasm',
+  'woff', 'woff2', 'ttf', 'otf', 'eot',
+  'pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'pages', 'numbers', 'key',
+  'gguf', 'onnx', 'pt', 'pth', 'safetensors', 'ckpt',
+  'db', 'sqlite', 'sqlite3', 'realm', 'parquet', 'feather', 'arrow',
+  'lock', 'lockb', 'node', 'map',
+])
+
 /** Directories that are never part of the user's own source. */
 const IGNORE_DIRS = new Set([
   'node_modules', '.git', '.svn', '.hg', 'dist', 'dist-electron', 'dist-release', 'build', 'out', 'target',
@@ -34,7 +51,8 @@ const IGNORE_DIRS = new Set([
   'bin', 'obj', '.terraform', 'bower_components',
 ])
 
-const MAX_DEPTH = 8
+/** Deep enough for any real project layout; symlinks are skipped, so no cycles. */
+const MAX_DEPTH = 24
 const MAX_FILES = 2000
 const MAX_FILE_BYTES = 512 * 1024
 const MAX_TOTAL_BYTES = 24 * 1024 * 1024
@@ -65,13 +83,27 @@ export interface CodeScan {
   truncated: boolean
 }
 
-/** Is this a file the scanner should read? Exported for tests. */
+/** Is this a file with a KNOWN code/config extension? Exported for tests. */
 export function isCodeFile(name: string): boolean {
   const lower = name.toLowerCase()
   if (CODE_FILENAMES.has(lower)) return true
   const dot = lower.lastIndexOf('.')
   if (dot <= 0) return false
   return CODE_EXTENSIONS.has(lower.slice(dot + 1))
+}
+
+/**
+ * Should the scanner even open this file? Known-binary extensions are skipped
+ * unread; everything else gets a content probe (NUL byte = binary). This is
+ * what lets projects with unusual or missing extensions be recognized.
+ * Exported for tests.
+ */
+export function isWorthReading(name: string): boolean {
+  const lower = name.toLowerCase()
+  if (CODE_FILENAMES.has(lower) || CODE_EXTENSIONS.has(lower.slice(lower.lastIndexOf('.') + 1))) return true
+  const dot = lower.lastIndexOf('.')
+  const ext = dot > 0 ? lower.slice(dot + 1) : ''
+  return !BINARY_EXTENSIONS.has(ext)
 }
 
 /** Split one file into overlapping line-window chunks. Exported for tests. */
@@ -128,7 +160,7 @@ export function scanFolder(root: string): CodeScan {
         if (!IGNORE_DIRS.has(e.name.toLowerCase())) walk(full, depth + 1)
         continue
       }
-      if (!e.isFile() || !isCodeFile(e.name)) continue
+      if (!e.isFile() || !isWorthReading(e.name)) continue
       let buf: Buffer
       try {
         const stat = fs.statSync(full)

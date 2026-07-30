@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Check, ChevronRight, Copy, FileText, FileUp, FolderOpen, Info, X } from 'lucide-react'
 import type { Chat, Source } from '../../shared/types'
 import { SUPPORTED_EXTENSIONS, SUPPORTED_FORMATS_LABEL } from '../../shared/types'
+import { api } from '../lib/api'
 import { Button, Spinner } from './ui'
 import { Logo } from './Logo'
 import { Markdown } from './Markdown'
@@ -107,6 +108,26 @@ export function ChatView({ chat, streamText, streamThinking, error, uploading, m
   const stick = useRef(true)
   const fileRef = useRef<HTMLInputElement>(null)
   const [copiedId, setCopiedId] = useState<string | null>(null)
+  // live scan summary for the selected code folder — the user must SEE what was recognized
+  const [folderScan, setFolderScan] = useState<{ files: number; lines: number; truncated: boolean } | null>(null)
+  const codeFolder = mode === 'code' ? (chat?.codeFolder ?? null) : null
+  useEffect(() => {
+    if (!codeFolder) {
+      setFolderScan(null)
+      return
+    }
+    let stale = false
+    setFolderScan(null)
+    api
+      .folderSummary(codeFolder)
+      .then((s) => {
+        if (!stale) setFolderScan(s)
+      })
+      .catch(() => {})
+    return () => {
+      stale = true
+    }
+  }, [codeFolder])
 
   const msgCount = chat?.messages.length ?? 0
   useEffect(() => {
@@ -161,10 +182,30 @@ export function ChatView({ chat, streamText, streamThinking, error, uploading, m
               <Logo className="h-14 w-14 text-foreground" />
               <h1 className="mt-5 text-xl font-semibold">Code with the model</h1>
               {chat?.codeFolder ? (
-                <p className="mt-1.5 max-w-sm text-sm leading-relaxed text-muted-foreground">
-                  Analyzing <span className="font-medium text-foreground">{chat.codeFolder.split('/').pop()}</span> — ask
-                  about the code, request changes, or have new code written. Answers cite files and line numbers.
-                </p>
+                <>
+                  <p className="mt-1.5 max-w-sm text-sm leading-relaxed text-muted-foreground">
+                    Analyzing <span className="font-medium text-foreground">{chat.codeFolder.split('/').pop()}</span> —
+                    ask about the code, request changes, or have new code written. Answers cite files and line numbers.
+                  </p>
+                  <p className="mt-2 text-xs text-muted-foreground">
+                    {folderScan === null ? (
+                      <span className="inline-flex items-center gap-1.5">
+                        <Spinner className="size-3" /> Scanning folder…
+                      </span>
+                    ) : folderScan.files === 0 ? (
+                      <span className="text-amber-600 dark:text-amber-500">
+                        No readable files found in this folder — check that the code files are downloaded locally (not
+                        cloud placeholders) and pick the folder that contains them.
+                      </span>
+                    ) : (
+                      <>
+                        {folderScan.files.toLocaleString('en-US')} files ·{' '}
+                        {folderScan.lines.toLocaleString('en-US')} lines recognized
+                        {folderScan.truncated ? ' (large project — capped; search still finds the relevant parts)' : ''}
+                      </>
+                    )}
+                  </p>
+                </>
               ) : (
                 <>
                   <p className="mt-1.5 max-w-sm text-sm leading-relaxed text-muted-foreground">

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { browseFolders, chunkLines, isCodeFile, isValidFolder, scanFolder, searchCode } from '../server/code'
+import { browseFolders, chunkLines, isCodeFile, isValidFolder, isWorthReading, scanFolder, searchCode } from '../server/code'
 
 // ---------- fixture project ----------
 
@@ -120,4 +120,34 @@ test('isValidFolder accepts directories, rejects files and relative paths', () =
   assert.equal(isValidFolder(path.join(root, 'README.md')), false)
   assert.equal(isValidFolder('relative/path'), false)
   assert.equal(isValidFolder(''), false)
+})
+
+// ---------- content-based recognition + deep nesting ----------
+
+test('isWorthReading: known binaries skipped unread, unknown/no extension probed', () => {
+  for (const skip of ['a.png', 'b.mp4', 'c.zip', 'd.gguf', 'e.sqlite', 'f.woff2']) {
+    assert.equal(isWorthReading(skip), false, skip)
+  }
+  for (const probe of ['weird.xyz', 'LICENSE', 'config', 'main.ino', 'script.spacecraft', 'a.ts']) {
+    assert.equal(isWorthReading(probe), true, probe)
+  }
+})
+
+test('scan recognizes text files regardless of extension, at arbitrary depth', () => {
+  const deep = fs.mkdtempSync(path.join(os.tmpdir(), 'odp-deep-'))
+  // 12 levels deep — far past the old 8-level cap
+  const levels = Array.from({ length: 12 }, (_, i) => `level${i}`)
+  const deepDir = path.join(deep, ...levels)
+  fs.mkdirSync(deepDir, { recursive: true })
+  fs.writeFileSync(path.join(deepDir, 'thruster_control.ino'), 'void setup() { initThrusters(); }')
+  fs.writeFileSync(path.join(deep, 'LICENSE'), 'MIT License — do what you want')
+  fs.writeFileSync(path.join(deep, 'flightplan.xyz'), 'orbit: LEO\ninclination: 51.6')
+  const scan = scanFolder(deep)
+  const rels = scan.files.map((f) => f.rel)
+  assert.ok(rels.includes([...levels, 'thruster_control.ino'].join('/')), 'deep .ino file must be found')
+  assert.ok(rels.includes('LICENSE'), 'extension-less text file must be found')
+  assert.ok(rels.includes('flightplan.xyz'), 'unknown text extension must be found')
+  // and its content is searchable
+  const hits = searchCode(deep, 'initThrusters', 2)
+  assert.equal(hits[0]?.rel, [...levels, 'thruster_control.ino'].join('/'))
 })
