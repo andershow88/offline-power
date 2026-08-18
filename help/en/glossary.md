@@ -16,4 +16,4 @@ Plain-language explanations of the terms you may see in this app.
 
 **Keyword index** — The **exact-word search** side of the app. It matches precise strings, which makes it ideal for IDs, part numbers, and acronyms where the exact characters matter.
 
-**RAM / unified memory** — The fast memory **where models live while they are running**. On this app's models: the **1.7B model uses about 1.4 GB**, the **4B model about 2.5 GB**, the **8B model about 5.2 GB**, and the **embedder** (which creates the numeric fingerprints) about **0.7 GB**. If your computer is low on free memory, models run more slowly — the System panel shows the current status.
+**RAM / unified memory** — The fast memory **where models live while they are running**. Model needs range from about **1.4 GB (1.7B)** to about **9.3 GB (14B)**; the **embedder** (which creates the numeric fingerprints) adds about **0.7 GB**. If your computer is low on free memory, models run more slowly — the Dashboard shows the current status, and its Capacity estimator lists every model's size.

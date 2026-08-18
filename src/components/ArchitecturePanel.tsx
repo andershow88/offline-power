@@ -1,6 +1,7 @@
 import { type ReactNode, useEffect } from 'react'
 import { AppWindow, Brain, Database, FileUp, MessageCircle, Network, ShieldCheck, WifiOff, X } from 'lucide-react'
 import { cx } from '../lib/util'
+import { t } from '../lib/i18n'
 
 /** Tiny neutral chip for technology names in a band's title row. */
 function TechBadge({ children }: { children: ReactNode }) {
@@ -114,14 +115,7 @@ const ROUTES = [
   '/export',
 ]
 
-const OFFLINE_GUARANTEES = [
-  'engine can never download (build:never)',
-  'renderer network filter',
-  'loopback binding',
-  'image engine reached on 127.0.0.1 only',
-  'no telemetry, no cloud, no accounts',
-  'documents and images never leave this computer',
-]
+const offlineGuarantees = () => [t('arch.off1'), t('arch.off2'), t('arch.off3'), t('arch.off4'), t('arch.off5'), t('arch.off6')]
 
 export function ArchitecturePanel({ open, onClose }: { open: boolean; onClose: () => void }) {
   useEffect(() => {
@@ -148,11 +142,11 @@ export function ArchitecturePanel({ open, onClose }: { open: boolean; onClose: (
       >
         <div className="flex shrink-0 items-center justify-between border-b border-border px-5 py-3">
           <div className="flex flex-wrap items-baseline gap-x-2.5">
-            <h2 className="text-base font-semibold">Architecture</h2>
-            <span className="text-xs text-muted-foreground">how everything fits together — all on this computer</span>
+            <h2 className="text-base font-semibold">{t('arch.title')}</h2>
+            <span className="text-xs text-muted-foreground">{t('arch.subtitle')}</span>
           </div>
           <button
-            title="Close"
+            title={t('common.close')}
             onClick={onClose}
             className="grid h-7 w-7 cursor-pointer place-items-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
           >
@@ -164,17 +158,17 @@ export function ArchitecturePanel({ open, onClose }: { open: boolean; onClose: (
           <div className="mx-auto max-w-5xl">
             <Band
               icon={<AppWindow className="size-4" />}
-              name="User Interface"
-              note="Electron window"
+              name={t('arch.uiBand')}
+              note={t('arch.uiNote')}
               badges={['Electron 43', 'React 19', 'Vite', 'Tailwind 4']}
             >
               <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-                <Box title="Home — Documents · Chat · Code · Images" />
-                <Box title="Chat + Thinking + Sources" />
-                <Box title="Code — folder picker, file/line citations" />
-                <Box title="Images — prompt, progress, gallery" />
-                <Box title="Sidebar — search, folders, multi-select" />
-                <Box title="Library · Dashboard · Help · Architecture" />
+                <Box title={t('arch.uiHome')} />
+                <Box title={t('arch.uiChat')} />
+                <Box title={t('arch.uiCode')} />
+                <Box title={t('arch.uiImages')} />
+                <Box title={t('arch.uiSidebar')} />
+                <Box title={t('arch.uiPanels')} />
               </div>
             </Band>
 
@@ -182,8 +176,8 @@ export function ArchitecturePanel({ open, onClose }: { open: boolean; onClose: (
 
             <Band
               icon={<Network className="size-4" />}
-              name="Loopback API"
-              note="127.0.0.1 only"
+              name={t('arch.apiBand')}
+              note={t('arch.apiNote')}
               badges={['Express', 'NDJSON streaming']}
             >
               <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
@@ -196,7 +190,7 @@ export function ArchitecturePanel({ open, onClose }: { open: boolean; onClose: (
                   <ShieldCheck className="size-3.5 text-brand" />
                   <BrandChip>CSP</BrandChip>
                   <BrandChip>Host-header guard</BrandChip>
-                  <BrandChip>no external requests</BrandChip>
+                  <BrandChip>{t('arch.noExternal')}</BrandChip>
                 </div>
               </div>
             </Band>
@@ -205,26 +199,14 @@ export function ArchitecturePanel({ open, onClose }: { open: boolean; onClose: (
 
             <Band
               icon={<Brain className="size-4" />}
-              name="Intelligence layer"
+              name={t('arch.intelBand')}
               badges={['node-llama-cpp', 'llama.cpp', 'GGUF']}
             >
               <div className="grid gap-2.5 md:grid-cols-2 lg:grid-cols-4">
-                <Box
-                  title="Router"
-                  desc="Decides per message: document search or normal chat. Pure rules — zero cost."
-                />
-                <Box
-                  title="Hybrid retrieval"
-                  desc="BM25 keyword index and semantic vectors, fused. Returns the top-8 passages with page and section."
-                />
-                <Box
-                  title="Engine"
-                  desc="Chat models qwen3-1.7b / 4b / 8b and code models qwen2.5-coder-14b / qwen3-coder-30b — one in RAM at a time — plus the 0.6b embedding model. Reasoning budget and a 40,960-token context ladder."
-                />
-                <Box
-                  title="Image engine (optional)"
-                  desc="Local Ollama on 127.0.0.1 with z-image-turbo / flux2-klein. One model at a time: chat is freed before, the image model right after each picture."
-                />
+                <Box title={t('arch.router')} desc={t('arch.routerDesc')} />
+                <Box title={t('arch.retrieval')} desc={t('arch.retrievalDesc')} />
+                <Box title={t('arch.engine')} desc={t('arch.engineDesc')} />
+                <Box title={t('arch.imageEngine')} desc={t('arch.imageEngineDesc')} />
               </div>
             </Band>
 
@@ -232,19 +214,20 @@ export function ArchitecturePanel({ open, onClose }: { open: boolean; onClose: (
 
             <Band
               icon={<Database className="size-4" />}
-              name="Storage"
-              note="all local, user-owned"
+              name={t('arch.storageBand')}
+              note={t('arch.storageNote')}
               badges={['JSON sidecars', 'atomic writes', 'SHA-256 dedup']}
             >
               <div className="grid gap-2.5 sm:grid-cols-2">
-                <Box mono title="store.json" desc="Chats, messages and settings in one file." />
-                <Box mono title="library/<doc>/" desc="pages.json, chunks.jsonl and vectors.f32 per document." />
-                <Box mono title="images/<month>/" desc="Generated PNGs (prompt embedded) plus manifest.json." />
-                <Box mono title="stats.json" desc="Per-day usage aggregates for the dashboard." />
-                <Box mono title="models/" desc="The GGUF model files the engine loads." />
+                <Box mono title="store.json" desc={t('arch.storeDesc')} />
+                <Box mono title="library/<doc>/" desc={t('arch.libraryDesc')} />
+                <Box mono title="images/<month>/" desc={t('arch.imagesDesc')} />
+                <Box mono title="stats.json" desc={t('arch.statsDesc')} />
+                <Box mono title="models/" desc={t('arch.modelsDesc')} />
+                <Box mono title="code-backups/" desc={t('arch.backupsDesc')} />
               </div>
               <p className="mt-2.5 text-xs text-muted-foreground">
-                macOS path: <code className="font-mono">~/Library/Application Support/offlinedocumentpower</code>
+                {t('arch.macPath')} <code className="font-mono">~/Library/Application Support/offlinedocumentpower</code>
               </p>
             </Band>
 
@@ -255,10 +238,10 @@ export function ArchitecturePanel({ open, onClose }: { open: boolean; onClose: (
                 <span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg bg-brand/10 text-brand">
                   <WifiOff className="size-4" />
                 </span>
-                <h3 className="text-sm font-semibold">Offline by construction</h3>
+                <h3 className="text-sm font-semibold">{t('arch.offlineTitle')}</h3>
               </div>
               <div className="mt-3 flex flex-wrap gap-1.5">
-                {OFFLINE_GUARANTEES.map((g) => (
+                {offlineGuarantees().map((g) => (
                   <BrandChip key={g}>{g}</BrandChip>
                 ))}
               </div>
@@ -267,23 +250,13 @@ export function ArchitecturePanel({ open, onClose }: { open: boolean; onClose: (
             <div className="mt-5 grid gap-3 md:grid-cols-2">
               <FlowCard
                 icon={<FileUp className="size-4" />}
-                title="When you add a document"
-                steps={[
-                  'Text is extracted page by page',
-                  'Split into ~350-token chunks, headings kept',
-                  'Keyword index — ready instantly',
-                  'Semantic vectors — built in the background',
-                ]}
+                title={t('arch.flowDocTitle')}
+                steps={[t('arch.flowDoc1'), t('arch.flowDoc2'), t('arch.flowDoc3'), t('arch.flowDoc4')]}
               />
               <FlowCard
                 icon={<MessageCircle className="size-4" />}
-                title="When you ask"
-                steps={[
-                  'The router picks document search or plain chat',
-                  'The top passages are found across your documents',
-                  'The model answers with [file, p. N] citations',
-                  'The Sources panel lets you verify every claim',
-                ]}
+                title={t('arch.flowAskTitle')}
+                steps={[t('arch.flowAsk1'), t('arch.flowAsk2'), t('arch.flowAsk3'), t('arch.flowAsk4')]}
               />
             </div>
           </div>

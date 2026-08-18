@@ -86,6 +86,146 @@ body {
   font-size: 0.85em;
 }
 
+/* ---------- syntax highlighting (highlight.js classes, VS-Code-like) ----------
+   Light values live on :root scope, dark overrides under .dark — the same
+   pattern as the app tokens, so the theme switch recolors code instantly. */
+.hljs-comment,
+.hljs-quote {
+  color: #008000;
+  font-style: italic;
+}
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-literal,
+.hljs-tag,
+.hljs-name {
+  color: #0000d4;
+}
+.hljs-string,
+.hljs-regexp,
+.hljs-addition {
+  color: #a31515;
+}
+.hljs-number,
+.hljs-symbol,
+.hljs-bullet,
+.hljs-link {
+  color: #098658;
+}
+.hljs-title,
+.hljs-title.function_,
+.hljs-section {
+  color: #795e26;
+}
+.hljs-type,
+.hljs-class .hljs-title,
+.hljs-title.class_,
+.hljs-built_in {
+  color: #267f99;
+}
+.hljs-attr,
+.hljs-attribute,
+.hljs-variable,
+.hljs-template-variable,
+.hljs-property,
+.hljs-params {
+  color: #001080;
+}
+.hljs-meta,
+.hljs-selector-id,
+.hljs-selector-class,
+.hljs-selector-pseudo {
+  color: #af00db;
+}
+.hljs-deletion {
+  color: #a31515;
+  background: rgba(255, 0, 0, 0.08);
+}
+.hljs-addition {
+  background: rgba(0, 128, 0, 0.08);
+}
+.hljs-emphasis {
+  font-style: italic;
+}
+.hljs-strong {
+  font-weight: 600;
+}
+
+.dark .hljs-comment,
+.dark .hljs-quote {
+  color: #6a9955;
+}
+.dark .hljs-keyword,
+.dark .hljs-selector-tag,
+.dark .hljs-literal,
+.dark .hljs-tag,
+.dark .hljs-name {
+  color: #569cd6;
+}
+.dark .hljs-string,
+.dark .hljs-regexp,
+.dark .hljs-addition {
+  color: #ce9178;
+}
+.dark .hljs-number,
+.dark .hljs-symbol,
+.dark .hljs-bullet,
+.dark .hljs-link {
+  color: #b5cea8;
+}
+.dark .hljs-title,
+.dark .hljs-title.function_,
+.dark .hljs-section {
+  color: #dcdcaa;
+}
+.dark .hljs-type,
+.dark .hljs-class .hljs-title,
+.dark .hljs-title.class_,
+.dark .hljs-built_in {
+  color: #4ec9b0;
+}
+.dark .hljs-attr,
+.dark .hljs-attribute,
+.dark .hljs-variable,
+.dark .hljs-template-variable,
+.dark .hljs-property,
+.dark .hljs-params {
+  color: #9cdcfe;
+}
+.dark .hljs-meta,
+.dark .hljs-selector-id,
+.dark .hljs-selector-class,
+.dark .hljs-selector-pseudo {
+  color: #c586c0;
+}
+.dark .hljs-deletion {
+  color: #ce9178;
+  background: rgba(255, 80, 80, 0.12);
+}
+.dark .hljs-addition {
+  background: rgba(80, 200, 120, 0.12);
+}
+
+/* sidebar status dot: a soft expanding ring while the model is ready — pure
+   box-shadow, so the layout never moves; theme-aware via the brand token */
+@keyframes status-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--brand) 45%, transparent);
+  }
+  70% {
+    box-shadow: 0 0 0 5px color-mix(in srgb, var(--brand) 0%, transparent);
+  }
+}
+.status-pulse {
+  animation: status-pulse 2.4s ease-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .status-pulse {
+    animation: none;
+  }
+}
+
 @keyframes blink {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.2; }

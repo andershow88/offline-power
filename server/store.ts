@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { randomUUID } from 'node:crypto'
-import type { Chat, DocMeta, Folder, Message, Section, Settings } from '../shared/types'
+import type { Chat, DocMeta, Folder, Message, ModelPrefs, Section, Settings } from '../shared/types'
 
 /**
  * `text` only exists on legacy entries from before the retrieval layer; the
@@ -91,8 +91,45 @@ export function load(): void {
   const storedModel = (raw.settings as Settings | undefined)?.model
   const model =
     typeof storedModel === 'string' && storedModel.toLowerCase().endsWith('.gguf') ? storedModel : DEFAULT_MODEL
+  // the code model must survive a restart too (review M-01)
+  const storedCodeModel = (raw.settings as Settings | undefined)?.codeModel
+  const codeModel =
+    typeof storedCodeModel === 'string' && storedCodeModel.toLowerCase().endsWith('.gguf') ? storedCodeModel : undefined
 
-  data = { settings: { model }, folders, chats }
+  // aliases/ranks are presentation-only prefs — carry them across restarts,
+  // dropping anything malformed so an edited store can never block startup
+  const modelPrefs = sanitizeModelPrefs((raw.settings as Settings | undefined)?.modelPrefs)
+
+  data = { settings: { model, ...(codeModel ? { codeModel } : {}), ...(modelPrefs ? { modelPrefs } : {}) }, folders, chats }
+}
+
+/**
+ * Validate model display preferences from disk or the API. Unknown categories,
+ * non-string aliases, non-finite ranks and empty entries are dropped; aliases
+ * are trimmed and capped. Returns undefined when nothing valid remains.
+ * Exported for tests.
+ */
+export function sanitizeModelPrefs(raw: unknown): ModelPrefs | undefined {
+  if (!raw || typeof raw !== 'object') return undefined
+  const out: ModelPrefs = {}
+  for (const cat of ['chat', 'code', 'image'] as const) {
+    const group = (raw as Record<string, unknown>)[cat]
+    if (!group || typeof group !== 'object') continue
+    const clean: Record<string, { alias?: string; rank?: number }> = {}
+    for (const [name, pref] of Object.entries(group as Record<string, unknown>)) {
+      if (!name || name.length > 200 || !pref || typeof pref !== 'object') continue
+      const entry: { alias?: string; rank?: number } = {}
+      const alias = (pref as { alias?: unknown }).alias
+      if (typeof alias === 'string' && alias.trim()) entry.alias = alias.trim().slice(0, 60)
+      const rank = (pref as { rank?: unknown }).rank
+      if (typeof rank === 'number' && Number.isFinite(rank)) {
+        entry.rank = Math.max(-9999, Math.min(9999, Math.round(rank)))
+      }
+      if (entry.alias !== undefined || entry.rank !== undefined) clean[name] = entry
+    }
+    if (Object.keys(clean).length > 0) out[cat] = clean
+  }
+  return Object.keys(out).length > 0 ? out : undefined
 }
 
 /**
@@ -121,6 +158,14 @@ export function migrateSections(
 let timer: NodeJS.Timeout | null = null
 let readFailed = false
 let warnedReadOnly = false
+// last persistence failure — surfaced through /api/health so the UI can warn
+// instead of silently losing chats (review M-05); a one-shot retry re-arms
+let lastSaveError: string | null = null
+let retryTimer: NodeJS.Timeout | null = null
+
+export function saveHealth(): { ok: boolean; error: string | null } {
+  return { ok: lastSaveError === null, error: lastSaveError }
+}
 
 export function save(): void {
   if (timer) return
@@ -148,8 +193,22 @@ export function flush(): void {
     const tmp = `${FILE}.${process.pid}.tmp`
     fs.writeFileSync(tmp, JSON.stringify(data, null, 2), { mode: 0o600 })
     fs.renameSync(tmp, FILE)
+    lastSaveError = null
+    if (retryTimer) {
+      clearTimeout(retryTimer)
+      retryTimer = null
+    }
   } catch (e) {
     console.error('[store] failed to save:', e)
+    lastSaveError = e instanceof Error ? e.message : String(e)
+    // disk full / drive unplugged may be temporary — retry shortly, and every
+    // later mutation schedules a write anyway
+    if (!retryTimer) {
+      retryTimer = setTimeout(() => {
+        retryTimer = null
+        flush()
+      }, 5000)
+    }
   }
 }
 

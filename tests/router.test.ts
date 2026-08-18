@@ -144,3 +144,22 @@ test('forceChat false behaves exactly like before', () => {
   const d = decideRoute({ question: 'Summarize the document', ...withDocs, forceChat: false })
   assert.equal(d.route, 'retrieve')
 })
+
+
+// ---------- German comparison detection (review M-09) ----------
+
+test('isComparison recognizes German comparison wording', async () => {
+  const { isComparison } = await import('../server/router')
+  for (const q of [
+    'Vergleiche die Dokumente — was sind die wichtigsten Unterschiede?',
+    'Worin unterscheiden sich die beiden Verträge?',
+    'Was ist der Unterschied bei den Wartungskosten?',
+    'Mach eine Gegenüberstellung der Angebote',
+    'compare the two reports',
+  ]) {
+    assert.equal(isComparison(q), true, q)
+  }
+  for (const q of ['Fasse das Dokument zusammen', 'What is the warranty period?']) {
+    assert.equal(isComparison(q), false, q)
+  }
+})

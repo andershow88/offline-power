@@ -1,8 +1,12 @@
-import { useEffect, useRef, useState } from 'react'
-import { Check, ChevronRight, Copy, FileText, FileUp, FolderOpen, Info, X } from 'lucide-react'
-import type { Chat, Source } from '../../shared/types'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { Check, ChevronRight, Copy, FilePen, FilePlus2, FileText, FileUp, FolderOpen, Info, Undo2, X } from 'lucide-react'
+import type { Chat, Message, Source } from '../../shared/types'
 import { SUPPORTED_EXTENSIONS, SUPPORTED_FORMATS_LABEL } from '../../shared/types'
+import { parseEditBlocks } from '../../shared/edits'
 import { api } from '../lib/api'
+import { t } from '../lib/i18n'
+import { pathBasename } from '../lib/paths'
+import { highlightCode, languageForFile } from '../lib/highlight'
 import { Button, Spinner } from './ui'
 import { Logo } from './Logo'
 import { Markdown } from './Markdown'
@@ -21,7 +25,7 @@ function Thinking({ text, live }: { text: string; live: boolean }) {
     return (
       <div className="mb-3 rounded-xl border border-border/60 bg-muted/40 px-3.5 py-2.5">
         <div className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
-          <Spinner className="size-3.5" /> Thinking…
+          <Spinner className="size-3.5" /> {t('chat.thinking')}
         </div>
         <div ref={boxRef} className="mt-1.5 max-h-28 overflow-y-auto whitespace-pre-wrap font-mono text-[12px] leading-relaxed text-muted-foreground/80">
           {text}
@@ -36,7 +40,7 @@ function Thinking({ text, live }: { text: string; live: boolean }) {
         className="flex cursor-pointer items-center gap-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
       >
         <ChevronRight className={`size-3.5 transition-transform ${open ? 'rotate-90' : ''}`} />
-        Thoughts
+        {t('chat.thoughts')}
       </button>
       {open && (
         <div className="mt-1.5 rounded-xl border border-border/60 bg-muted/40 px-3.5 py-2.5 whitespace-pre-wrap font-mono text-[12px] leading-relaxed text-muted-foreground/80">
@@ -57,7 +61,7 @@ function Sources({ sources }: { sources: Source[] }) {
         className="flex cursor-pointer items-center gap-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
       >
         <ChevronRight className={`size-3.5 transition-transform ${open ? 'rotate-90' : ''}`} />
-        Sources ({sources.length})
+        {t('chat.sources', { n: sources.length })}
       </button>
       {open && (
         <div className="mt-1.5 space-y-1.5">
@@ -67,12 +71,10 @@ function Sources({ sources }: { sources: Source[] }) {
                 [{i + 1}] {s.doc}
                 {s.section ? ` · §${s.section}` : ''} ·{' '}
                 {s.unit === 'lines'
-                  ? s.pageEnd > s.page
-                    ? `lines ${s.page}–${s.pageEnd}`
-                    : `line ${s.page}`
+                  ? t('chat.lines', { a: s.page, b: s.pageEnd > s.page ? s.pageEnd : s.page })
                   : s.pageEnd > s.page
-                    ? `p. ${s.page}–${s.pageEnd}`
-                    : `p. ${s.page}`}
+                    ? `${t('chat.pageShort')} ${s.page}–${s.pageEnd}`
+                    : `${t('chat.pageShort')} ${s.page}`}
               </div>
               <div className="mt-1 line-clamp-3 whitespace-pre-wrap text-muted-foreground">{s.text}</div>
             </div>
@@ -98,11 +100,182 @@ interface ChatViewProps {
   onPickFiles: (files: File[]) => void
   /** Code section: open the project-folder picker */
   onPickFolder?: () => void
+  /** Code section: apply / revert model-proposed edits */
+  onApplyEdits?: (messageId: string, apply: number[], overwrite: number[]) => Promise<void>
+  onRevertEdits?: (backupId: string) => Promise<void>
 }
 
-const SUGGESTIONS = ['Summarize this document', 'What are the key points?', 'List all important dates and numbers']
+const suggestionKeys = () => [t('chat.suggestion1'), t('chat.suggestion2'), t('chat.suggestion3')]
 
-export function ChatView({ chat, streamText, streamThinking, error, uploading, mode, onDismissError, onSuggest, onPickFiles, onPickFolder }: ChatViewProps) {
+/** One pane of an edit card, syntax-highlighted by the target file's extension. */
+function CodePane({ code, rel, className }: { code: string; rel: string; className: string }) {
+  const lit = useMemo(() => highlightCode(code, languageForFile(rel) ?? undefined), [code, rel])
+  return lit ? (
+    // highlight.js escapes the content itself — safe innerHTML
+    // eslint-disable-next-line react/no-danger
+    <pre className={`hljs ${className}`} dangerouslySetInnerHTML={{ __html: lit.html }} />
+  ) : (
+    <pre className={className}>{code}</pre>
+  )
+}
+
+/**
+ * Model-proposed file changes under an assistant answer (code chats only).
+ * Preview first, apply per file, revert from the automatic backup — the model
+ * never touches a file without the user clicking Apply.
+ */
+function EditProposals({
+  message,
+  onApply,
+  onRevert,
+}: {
+  message: Message
+  onApply: (messageId: string, apply: number[], overwrite: number[]) => Promise<void>
+  onRevert: (backupId: string) => Promise<void>
+}) {
+  const edits = useMemo(() => parseEditBlocks(message.content), [message.content])
+  const [checked, setChecked] = useState<Set<number>>(() => new Set(edits.map((_, i) => i)))
+  const [overwrite, setOverwrite] = useState<Set<number>>(new Set())
+  const [expanded, setExpanded] = useState<Set<number>>(new Set())
+  const [pending, setPending] = useState(false)
+  if (edits.length === 0) return null
+  const report = message.editReport
+
+  const toggle = (set: Set<number>, i: number, update: (s: Set<number>) => void) => {
+    const next = new Set(set)
+    if (next.has(i)) next.delete(i)
+    else next.add(i)
+    update(next)
+  }
+
+  const run = async () => {
+    setPending(true)
+    try {
+      await onApply(message.id, [...checked].sort((a, b) => a - b), [...overwrite])
+    } finally {
+      setPending(false)
+    }
+  }
+  const runRevert = async () => {
+    if (!report) return
+    setPending(true)
+    try {
+      await onRevert(report.backupId)
+    } finally {
+      setPending(false)
+    }
+  }
+
+  return (
+    <div className="mt-3 overflow-hidden rounded-xl border border-border">
+      <div className="flex items-center gap-2 border-b border-border bg-muted/60 px-3 py-2">
+        <FilePen className="size-4 shrink-0 text-muted-foreground" />
+        <span className="min-w-0 flex-1 truncate text-[13px] font-medium">
+          {t('edits.title', { n: edits.length, files: edits.length === 1 ? t('edits.fileEdit') : t('edits.fileEdits') })}
+        </span>
+        {report && !report.revertedAt && (
+          <Button size="sm" variant="ghost" onClick={() => void runRevert()} disabled={pending}>
+            <Undo2 className="size-3.5" /> {t('edits.revert')}
+          </Button>
+        )}
+        <Button size="sm" onClick={() => void run()} disabled={pending || checked.size === 0}>
+          {pending ? <Spinner className="size-3.5" /> : <Check className="size-3.5" />}
+          {report ? t('edits.applyAgain') : checked.size === edits.length ? t('edits.applyAll') : t('edits.applyN', { n: checked.size })}
+        </Button>
+      </div>
+      <div className="divide-y divide-border">
+        {edits.map((e, i) => {
+          // results cover only the blocks that were applied; match by path (first hit)
+          const result = report?.results.find((r) => r.rel === e.rel)
+          const isOpen = e.kind === 'edit' || expanded.has(i)
+          return (
+            <div key={i} className="px-3 py-2">
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => toggle(checked, i, setChecked)}
+                  className={`grid h-4 w-4 shrink-0 cursor-pointer place-items-center rounded border transition-colors ${
+                    checked.has(i) ? 'border-primary bg-primary text-primary-foreground' : 'border-border bg-background hover:border-ring'
+                  }`}
+                >
+                  {checked.has(i) && <Check className="size-3" />}
+                </button>
+                {e.kind === 'create' ? (
+                  <FilePlus2 className="size-3.5 shrink-0 text-muted-foreground" />
+                ) : (
+                  <FilePen className="size-3.5 shrink-0 text-muted-foreground" />
+                )}
+                <code className="min-w-0 flex-1 truncate text-xs">{e.rel}</code>
+                {e.kind === 'create' && (
+                  <>
+                    <label className="flex shrink-0 cursor-pointer items-center gap-1 text-[11px] text-muted-foreground">
+                      <input
+                        type="checkbox"
+                        checked={overwrite.has(i)}
+                        onChange={() => toggle(overwrite, i, setOverwrite)}
+                        className="size-3"
+                      />
+                      {t('edits.overwrite')}
+                    </label>
+                    <button
+                      onClick={() => toggle(expanded, i, setExpanded)}
+                      className="shrink-0 cursor-pointer text-[11px] text-muted-foreground hover:text-foreground"
+                    >
+                      {expanded.has(i) ? t('edits.hide') : t('edits.show')}
+                    </button>
+                  </>
+                )}
+              </div>
+              {isOpen && (
+                <div className="mt-2 space-y-1.5">
+                  {e.kind === 'edit' ? (
+                    <>
+                      <CodePane
+                        code={e.search ?? ''}
+                        rel={e.rel}
+                        className="overflow-x-auto rounded-lg border border-border bg-red-500/5 p-2 text-[11px] leading-relaxed"
+                      />
+                      <CodePane
+                        code={e.replace ?? ''}
+                        rel={e.rel}
+                        className="overflow-x-auto rounded-lg border border-border bg-emerald-500/5 p-2 text-[11px] leading-relaxed"
+                      />
+                    </>
+                  ) : (
+                    <CodePane
+                      code={e.content ?? ''}
+                      rel={e.rel}
+                      className="max-h-64 overflow-auto rounded-lg border border-border bg-emerald-500/5 p-2 text-[11px] leading-relaxed"
+                    />
+                  )}
+                </div>
+              )}
+              {result && (
+                <div
+                  className={`mt-1.5 text-[11px] ${
+                    result.status === 'applied' ? 'text-emerald-600 dark:text-emerald-500' : 'text-amber-600 dark:text-amber-500'
+                  }`}
+                >
+                  {result.status === 'applied'
+                    ? result.created
+                      ? t('edits.created')
+                      : t('edits.applied')
+                    : t('edits.failed', { reason: result.reason ?? t('edits.unknownReason') })}
+                </div>
+              )}
+            </div>
+          )
+        })}
+      </div>
+      {report?.revertedAt && (
+        <div className="border-t border-border bg-muted/40 px-3 py-1.5 text-[11px] text-muted-foreground">
+          {t('edits.revertedNote')}
+        </div>
+      )}
+    </div>
+  )
+}
+
+export function ChatView({ chat, streamText, streamThinking, error, uploading, mode, onDismissError, onSuggest, onPickFiles, onPickFolder, onApplyEdits, onRevertEdits }: ChatViewProps) {
   const scroller = useRef<HTMLDivElement>(null)
   const endRef = useRef<HTMLDivElement>(null)
   const stick = useRef(true)
@@ -161,8 +334,8 @@ export function ChatView({ chat, streamText, streamThinking, error, uploading, m
   const showSuggestions = docCount > 0 && !conversationStarted && streamText === null && mode !== 'chat'
   const suggestions =
     docCount > 1
-      ? [...SUGGESTIONS.map((s) => s.replace('this document', 'these documents')), 'Compare the documents — what are the key differences?']
-      : SUGGESTIONS
+      ? [t('chat.suggestion1Many'), t('chat.suggestion2Many'), t('chat.suggestion3'), t('chat.suggestionCompare')]
+      : suggestionKeys()
 
   return (
     <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto">
@@ -180,28 +353,25 @@ export function ChatView({ chat, streamText, streamThinking, error, uploading, m
           mode === 'code' ? (
             <div className="flex min-h-[55vh] flex-col items-center justify-center text-center">
               <Logo className="h-14 w-14 text-foreground" />
-              <h1 className="mt-5 text-xl font-semibold">Code with the model</h1>
+              <h1 className="mt-5 text-xl font-semibold">{t('chat.heroCodeTitle')}</h1>
               {chat?.codeFolder ? (
                 <>
                   <p className="mt-1.5 max-w-sm text-sm leading-relaxed text-muted-foreground">
-                    Analyzing <span className="font-medium text-foreground">{chat.codeFolder.split('/').pop()}</span> —
-                    ask about the code, request changes, or have new code written. Answers cite files and line numbers.
+                    {t('chat.heroCodeFolder', { name: pathBasename(chat.codeFolder) })}
                   </p>
                   <p className="mt-2 text-xs text-muted-foreground">
                     {folderScan === null ? (
                       <span className="inline-flex items-center gap-1.5">
-                        <Spinner className="size-3" /> Scanning folder…
+                        <Spinner className="size-3" /> {t('chat.scanningFolder')}
                       </span>
                     ) : folderScan.files === 0 ? (
                       <span className="text-amber-600 dark:text-amber-500">
-                        No readable files found in this folder — check that the code files are downloaded locally (not
-                        cloud placeholders) and pick the folder that contains them.
+                        {t('chat.noReadableFiles')}
                       </span>
                     ) : (
                       <>
-                        {folderScan.files.toLocaleString('en-US')} files ·{' '}
-                        {folderScan.lines.toLocaleString('en-US')} lines recognized
-                        {folderScan.truncated ? ' (large project — capped; search still finds the relevant parts)' : ''}
+                        {t('chat.folderStats', { files: folderScan.files.toLocaleString(), lines: folderScan.lines.toLocaleString() })}
+                        {folderScan.truncated ? t('chat.folderCapped') : ''}
                       </>
                     )}
                   </p>
@@ -209,11 +379,10 @@ export function ChatView({ chat, streamText, streamThinking, error, uploading, m
               ) : (
                 <>
                   <p className="mt-1.5 max-w-sm text-sm leading-relaxed text-muted-foreground">
-                    Choose a local project folder to analyze its code — or just start describing what you want to
-                    build. Everything stays on this computer.
+                    {t('chat.heroCodeNoFolder')}
                   </p>
                   <Button className="mt-5" onClick={onPickFolder}>
-                    <FolderOpen className="size-4" /> Choose folder
+                    <FolderOpen className="size-4" /> {t('chat.chooseFolder')}
                   </Button>
                 </>
               )}
@@ -221,22 +390,18 @@ export function ChatView({ chat, streamText, streamThinking, error, uploading, m
           ) : mode === 'chat' ? (
             <div className="flex min-h-[55vh] flex-col items-center justify-center text-center">
               <Logo className="h-14 w-14 text-foreground" />
-              <h1 className="mt-5 text-xl font-semibold">Chat with the model</h1>
-              <p className="mt-1.5 max-w-sm text-sm leading-relaxed text-muted-foreground">
-                General questions, writing, brainstorming — straight from the model's knowledge, fully offline.
-                Documents are not searched here; switch to Documents for that.
-              </p>
+              <h1 className="mt-5 text-xl font-semibold">{t('chat.heroChatTitle')}</h1>
+              <p className="mt-1.5 max-w-sm text-sm leading-relaxed text-muted-foreground">{t('chat.heroChatDesc')}</p>
             </div>
           ) : (
             <div className="flex min-h-[55vh] flex-col items-center justify-center text-center">
               <Logo className="h-14 w-14 text-foreground" />
-              <h1 className="mt-5 text-xl font-semibold">Analyze your documents</h1>
+              <h1 className="mt-5 text-xl font-semibold">{t('chat.heroDocsTitle')}</h1>
               <p className="mt-1.5 max-w-sm text-sm leading-relaxed text-muted-foreground">
-                Drop {SUPPORTED_FORMATS_LABEL} files anywhere in this window — one or several at once. Everything
-                stays on this computer.
+                {t('chat.heroDocsDesc', { formats: SUPPORTED_FORMATS_LABEL })}
               </p>
               <Button className="mt-5" onClick={() => fileRef.current?.click()} disabled={uploading}>
-                {uploading ? <Spinner className="size-4" /> : <FileUp className="size-4" />} Choose files
+                {uploading ? <Spinner className="size-4" /> : <FileUp className="size-4" />} {t('chat.chooseFiles')}
               </Button>
               <input
                 ref={fileRef}
@@ -250,17 +415,17 @@ export function ChatView({ chat, streamText, streamThinking, error, uploading, m
                   e.target.value = ''
                 }}
               />
-              <p className="mt-3 text-xs text-muted-foreground">…or just start chatting below.</p>
+              <p className="mt-3 text-xs text-muted-foreground">{t('chat.orChat')}</p>
             </div>
           )
         ) : (
           <div className="space-y-5">
-            {docCount === 0 && mode !== 'chat' && (
+            {docCount === 0 && mode === 'docs' && (
               <div className="flex justify-center">
                 <span className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-border bg-muted px-3 py-1 text-xs text-muted-foreground">
                   <Info className="size-3.5 shrink-0" />
                   <span className="truncate">
-                    No documents attached — answering from the model's general knowledge.
+                    {t('chat.noDocsPill')}
                   </span>
                 </span>
               </div>
@@ -283,12 +448,15 @@ export function ChatView({ chat, streamText, streamThinking, error, uploading, m
                 <div key={m.id} className="group">
                   {m.thinking && <Thinking text={m.thinking} live={false} />}
                   <Markdown text={m.content} />
+                  {mode === 'code' && onApplyEdits && onRevertEdits && (
+                    <EditProposals message={m} onApply={onApplyEdits} onRevert={onRevertEdits} />
+                  )}
                   {m.sources && m.sources.length > 0 && <Sources sources={m.sources} />}
                   <div className="mt-1 flex items-center gap-2 text-xs text-muted-foreground">
-                    {m.stopped && <span className="italic">stopped</span>}
+                    {m.stopped && <span className="italic">{t('chat.stopped')}</span>}
                     <button
                       onClick={() => copy(m.id, m.content)}
-                      title="Copy answer"
+                      title={t('chat.copyAnswer')}
                       className="cursor-pointer opacity-0 transition-opacity hover:text-foreground group-hover:opacity-100"
                     >
                       {copiedId === m.id ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}

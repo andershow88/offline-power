@@ -9,6 +9,7 @@ import {
   Folder as FolderIcon,
   FolderInput,
   FolderPlus,
+  LibraryBig,
   ListChecks,
   MessageSquare,
   MoreHorizontal,
@@ -22,7 +23,9 @@ import {
   Trash2,
 } from 'lucide-react'
 import type { Chat, Folder, Health } from '../../shared/types'
-import { cx, displayModel, relativeTime } from '../lib/util'
+import { cx, relativeTime } from '../lib/util'
+import { getLang, t, toggleLang } from '../lib/i18n'
+import { modelLabel } from '../lib/modelNames'
 import { Button, Dropdown, InlineEdit, MenuItem, Spinner } from './ui'
 import { Logo } from './Logo'
 
@@ -62,6 +65,8 @@ interface SidebarProps {
   onRenameFolder: (id: string, name: string) => void
   onDeleteFolder: (id: string) => void
   onRefreshHealth: () => void
+  /** opens the AI Library dialog (model aliases + dropdown ranks) */
+  onOpenAiLibrary: () => void
 }
 
 function CountBadge({ count }: { count: number }) {
@@ -115,7 +120,7 @@ function ChatRow({
       URL.revokeObjectURL(a.href)
     } catch (e) {
       // no toast system — a visible alert beats a silent nothing
-      window.alert('Export failed: ' + (e instanceof Error ? e.message : 'unknown error'))
+      window.alert(t('sidebar.exportFailed', { msg: e instanceof Error ? e.message : String(e) }))
     }
   }
 
@@ -156,7 +161,7 @@ function ChatRow({
         </span>
       )}
       <div className="min-w-0 flex-1">
-        <div className="truncate">{chat.title}</div>
+        <div className="truncate">{chat.title === 'New chat' ? t('app.newChat') : chat.title}</div>
         <div className="truncate text-[11px] text-muted-foreground">{meta}</div>
       </div>
       {streaming && <Spinner className="size-3 shrink-0 text-muted-foreground" />}
@@ -186,10 +191,10 @@ function ChatRow({
                       close()
                     }}
                   >
-                    Rename
+                    {t('common.rename')}
                   </MenuItem>
                   <MenuItem icon={<FolderInput className="size-3.5" />} onClick={() => setMenuView('move')}>
-                    Move to…
+                    {t('sidebar.moveTo')}
                   </MenuItem>
                   <MenuItem
                     icon={<Download className="size-3.5" />}
@@ -198,7 +203,7 @@ function ChatRow({
                       void exportChat()
                     }}
                   >
-                    Export…
+                    {t('sidebar.export')}
                   </MenuItem>
                   <MenuItem
                     danger
@@ -208,7 +213,7 @@ function ChatRow({
                       onDelete()
                     }}
                   >
-                    Delete
+                    {t('common.delete')}
                   </MenuItem>
                 </>
               ) : (
@@ -220,7 +225,7 @@ function ChatRow({
                         onMove(null)
                       }}
                     >
-                      Remove from folder
+                      {t('sidebar.removeFromFolder')}
                     </MenuItem>
                   )}
                   {folders
@@ -238,7 +243,7 @@ function ChatRow({
                       </MenuItem>
                     ))}
                   {folders.length === 0 && (
-                    <div className="px-2.5 py-1.5 text-xs text-muted-foreground">No folders yet</div>
+                    <div className="px-2.5 py-1.5 text-xs text-muted-foreground">{t('sidebar.noFoldersYet')}</div>
                   )}
                 </>
               )
@@ -325,7 +330,7 @@ function FolderRow({
                   close()
                 }}
               >
-                Rename
+                {t('common.rename')}
               </MenuItem>
               <MenuItem
                 danger
@@ -335,7 +340,7 @@ function FolderRow({
                   onDelete()
                 }}
               >
-                Delete
+                {t('common.delete')}
               </MenuItem>
             </>
           )}
@@ -366,6 +371,7 @@ export function Sidebar(props: SidebarProps) {
     onRenameFolder,
     onDeleteFolder,
     onRefreshHealth,
+    onOpenAiLibrary,
   } = props
 
   const [newFolderMode, setNewFolderMode] = useState(false)
@@ -530,15 +536,15 @@ export function Sidebar(props: SidebarProps) {
   const healthDot = !health ? 'bg-zinc-400' : !health.modelInstalled ? 'bg-amber-500' : 'bg-brand'
 
   const healthText = !health
-    ? 'Starting engine…'
+    ? t('sidebar.startingEngine')
     : !health.modelInstalled
       ? health.models.length === 0
-        ? 'No model found'
-        : `${displayModel(health.model)} missing`
-      : `${displayModel(health.model)} ready`
+        ? t('sidebar.noModel')
+        : t('sidebar.modelMissing', { model: modelLabel('chat', health.model) })
+      : t('sidebar.modelReady', { model: modelLabel('chat', health.model) })
 
   // documents still being embedded show up quietly next to the engine status
-  const statusText = health?.pendingEmbeds ? `${healthText} · indexing ${health.pendingEmbeds}…` : healthText
+  const statusText = health?.pendingEmbeds ? t('sidebar.indexing', { status: healthText, n: health.pendingEmbeds }) : healthText
 
   return (
     <aside
@@ -551,7 +557,7 @@ export function Sidebar(props: SidebarProps) {
           <span className="truncate">BüttiMind - Local AI Studio</span>
         </span>
         <button
-          title="Hide sidebar"
+          title={t('sidebar.hide')}
           onClick={onClose}
           className="grid h-7 w-7 shrink-0 cursor-pointer place-items-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
         >
@@ -561,7 +567,7 @@ export function Sidebar(props: SidebarProps) {
 
       <div className="px-3 pt-2">
         <Button variant="outline" className="w-full justify-start gap-2 bg-background" onClick={onNewChat}>
-          <Plus className="size-4" /> New chat
+          <Plus className="size-4" /> {t('app.newChat')}
         </Button>
       </div>
 
@@ -577,12 +583,12 @@ export function Sidebar(props: SidebarProps) {
                 setQuery('')
               }
             }}
-            placeholder="Search chats…"
+            placeholder={t('sidebar.searchChats')}
             className="h-8 w-full rounded-lg border border-border bg-background pl-8 pr-2 text-sm outline-none placeholder:text-muted-foreground focus:border-ring"
           />
         </div>
         <button
-          title={selectMode ? 'Exit selection' : 'Select chats'}
+          title={selectMode ? t('sidebar.exitSelection') : t('sidebar.selectChats')}
           onClick={toggleSelectMode}
           className={cx(
             'grid h-8 w-8 shrink-0 cursor-pointer place-items-center rounded-lg',
@@ -597,7 +603,7 @@ export function Sidebar(props: SidebarProps) {
         {q ? (
           <section>
             {results.length === 0 && (
-              <p className="px-2 py-1 text-xs text-muted-foreground/70">No chats match your search.</p>
+              <p className="px-2 py-1 text-xs text-muted-foreground/70">{t('sidebar.noMatches')}</p>
             )}
             {results.map((r) => renderChatRow(r.chat, r.meta))}
           </section>
@@ -629,15 +635,13 @@ export function Sidebar(props: SidebarProps) {
                   <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
                 )}
                 <MessageSquare className="size-4 shrink-0 text-muted-foreground" />
-                <span className="min-w-0 flex-1 truncate font-medium">Chats</span>
+                <span className="min-w-0 flex-1 truncate font-medium">{t('sidebar.chats')}</span>
                 <CountBadge count={rootChats.length} />
               </div>
               {!chatsCollapsed && (
                 <>
                   {rootChats.length === 0 && (
-                    <p className="px-2 py-1 text-xs text-muted-foreground/70">
-                      No chats yet — upload a document to get started.
-                    </p>
+                    <p className="px-2 py-1 text-xs text-muted-foreground/70">{t('sidebar.noChats')}</p>
                   )}
                   {rootChats.map((c) => renderChatRow(c, relativeTime(c.updatedAt)))}
                 </>
@@ -646,9 +650,9 @@ export function Sidebar(props: SidebarProps) {
 
             <section>
               <div className="mb-1 flex items-center justify-between px-2">
-                <span className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">Folders</span>
+                <span className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">{t('sidebar.folders')}</span>
                 <button
-                  title="New folder"
+                  title={t('sidebar.newFolder')}
                   onClick={() => setNewFolderMode(true)}
                   className="grid h-6 w-6 cursor-pointer place-items-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
                 >
@@ -658,14 +662,14 @@ export function Sidebar(props: SidebarProps) {
               {newFolderMode && (
                 <InlineEdit
                   value=""
-                  placeholder="Folder name"
+                  placeholder={t('sidebar.folderName')}
                   className="mb-1 w-full"
                   onSubmit={onCreateFolder}
                   onDone={() => setNewFolderMode(false)}
                 />
               )}
               {folders.length === 0 && !newFolderMode && (
-                <p className="px-2 py-1 text-xs text-muted-foreground/70">Organize chats into folders.</p>
+                <p className="px-2 py-1 text-xs text-muted-foreground/70">{t('sidebar.organize')}</p>
               )}
               {folders.map((f) => {
                 const list = byFolder.get(f.id) ?? []
@@ -689,7 +693,7 @@ export function Sidebar(props: SidebarProps) {
                       onDropChat={(chatId) => onMoveChat(chatId, f.id)}
                     />
                     {!isCollapsed && list.length === 0 && (
-                      <p className="ml-5 px-2 py-1 text-xs text-muted-foreground/70">No chats in this folder.</p>
+                      <p className="ml-5 px-2 py-1 text-xs text-muted-foreground/70">{t('sidebar.emptyFolder')}</p>
                     )}
                     {!isCollapsed && list.map((c) => renderChatRow(c, relativeTime(c.updatedAt)))}
                   </div>
@@ -702,24 +706,38 @@ export function Sidebar(props: SidebarProps) {
 
       {selectMode && (
         <div className="flex shrink-0 items-center gap-2 border-t border-border p-3">
-          <span className="min-w-0 flex-1 truncate text-[13px] text-muted-foreground">{selected.size} selected</span>
+          <span className="min-w-0 flex-1 truncate text-[13px] text-muted-foreground">{t('sidebar.nSelected', { n: selected.size })}</span>
           <Button size="sm" variant="danger" disabled={selected.size === 0} onClick={() => void deleteSelected()}>
-            Delete
+            {t('common.delete')}
           </Button>
           <Button size="sm" variant="outline" onClick={toggleSelectMode}>
-            Cancel
+            {t('common.cancel')}
           </Button>
         </div>
       )}
 
       <div className="space-y-1 border-t border-border p-3">
-        <div className="flex items-center gap-2 px-1 text-xs text-muted-foreground">
-          <span className={cx('h-2 w-2 shrink-0 rounded-full', healthDot)} />
+        {/* px-1.5 + a size-4 icon slot + gap-2 — the exact metrics of the theme
+            button below, so the dot sits in the same column as the Sun/Moon icon */}
+        <div className="flex items-center gap-2 px-1.5 text-xs text-muted-foreground">
+          <span className="grid size-4 shrink-0 place-items-center">
+            <span
+              className={cx('h-3 w-3 rounded-full', healthDot, healthDot === 'bg-brand' && 'status-pulse')}
+            />
+          </span>
           <span className="min-w-0 flex-1 truncate" title={statusText}>
             {statusText}
           </span>
           <button
-            title="Re-check engine"
+            title={t('ailib.open')}
+            aria-label={t('ailib.open')}
+            onClick={onOpenAiLibrary}
+            className="grid h-6 w-6 cursor-pointer place-items-center rounded-md hover:bg-accent hover:text-foreground"
+          >
+            <LibraryBig className="size-3" />
+          </button>
+          <button
+            title={t('sidebar.recheckEngine')}
             onClick={onRefreshHealth}
             className="grid h-6 w-6 cursor-pointer place-items-center rounded-md hover:bg-accent hover:text-foreground"
           >
@@ -732,10 +750,17 @@ export function Sidebar(props: SidebarProps) {
             className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-lg px-1.5 py-1.5 text-[13px] text-muted-foreground hover:bg-accent hover:text-foreground"
           >
             {theme === 'dark' ? <Sun className="size-4" /> : <Moon className="size-4" />}
-            {theme === 'dark' ? 'Light mode' : 'Dark mode'}
+            {theme === 'dark' ? t('sidebar.lightMode') : t('sidebar.darkMode')}
           </button>
           <button
-            title="About this app"
+            onClick={toggleLang}
+            title={t('app.langSwitch')}
+            className="grid h-7 w-7 shrink-0 cursor-pointer place-items-center rounded-lg text-[11px] font-semibold text-muted-foreground hover:bg-accent hover:text-foreground"
+          >
+            {getLang() === 'de' ? 'EN' : 'DE'}
+          </button>
+          <button
+            title={t('sidebar.about')}
             onClick={() => setAboutOpen(true)}
             className="grid h-7 w-7 shrink-0 cursor-pointer place-items-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground"
           >
@@ -756,7 +781,7 @@ export function Sidebar(props: SidebarProps) {
               <Logo className="h-9 w-9 text-foreground" />
               <div>
                 <div className="text-sm font-semibold">BüttiMind - Local AI Studio</div>
-                <div className="text-xs text-muted-foreground">Version {__APP_VERSION__} - {__BUILD_DATE__}</div>
+                <div className="text-xs text-muted-foreground">{t('sidebar.version', { v: __APP_VERSION__, d: __BUILD_DATE__ })}</div>
               </div>
             </div>
             <div className="mt-4 space-y-1.5 text-[13px] leading-relaxed">

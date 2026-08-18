@@ -123,9 +123,18 @@ function loadVectors(docId: string, meta: LibraryDoc): void {
 
 let embedChain: Promise<void> = Promise.resolve()
 
+/**
+ * Embedding failures per document. After MAX_EMBED_ATTEMPTS a document stops
+ * being re-queued and is surfaced as failed instead of showing "indexing…"
+ * forever (review L-09). retryEmbeds() resets the counters.
+ */
+const embedAttempts = new Map<string, number>()
+const MAX_EMBED_ATTEMPTS = 3
+
 /** Queue a document for semantic embedding; failures only cost hybrid search for that doc. */
 function enqueueEmbed(docId: string): void {
   if (!embedderAvailable()) return
+  if ((embedAttempts.get(docId) ?? 0) >= MAX_EMBED_ATTEMPTS) return
   embedChain = embedChain.then(async () => {
     const meta = manifest.get(docId)
     const chunks = chunksByDoc.get(docId)
@@ -153,8 +162,12 @@ function enqueueEmbed(docId: string): void {
     meta.vectorCount = chunks.length
     saveManifest()
     vectorsByDoc.set(docId, flat)
+    embedAttempts.delete(docId)
     console.log(`[library] embedded ${meta.name}: ${chunks.length} chunks in ${((Date.now() - t0) / 1000).toFixed(1)}s`)
-  }).catch((e) => console.error(`[library] embedding failed for ${docId}:`, e))
+  }).catch((e) => {
+    embedAttempts.set(docId, (embedAttempts.get(docId) ?? 0) + 1)
+    console.error(`[library] embedding failed for ${docId} (attempt ${embedAttempts.get(docId)}):`, e)
+  })
 }
 
 /** Kick off embedding for every indexed document that has no vectors yet. */
@@ -168,8 +181,25 @@ export function startEmbedding(): void {
 export function pendingEmbeds(): number {
   if (!embedderAvailable()) return 0 // nothing will ever embed — don't show "indexing…" forever
   let n = 0
-  for (const [docId] of manifest) if (!vectorsByDoc.has(docId)) n++
+  for (const [docId] of manifest) {
+    if (!vectorsByDoc.has(docId) && (embedAttempts.get(docId) ?? 0) < MAX_EMBED_ATTEMPTS) n++
+  }
   return n
+}
+
+/** Documents whose embedding gave up after repeated failures — keyword search still works for them. */
+export function failedEmbeds(): number {
+  let n = 0
+  for (const [docId] of manifest) {
+    if (!vectorsByDoc.has(docId) && (embedAttempts.get(docId) ?? 0) >= MAX_EMBED_ATTEMPTS) n++
+  }
+  return n
+}
+
+/** Reset the failure counters and try again (Library panel's Retry). */
+export function retryEmbeds(): void {
+  embedAttempts.clear()
+  startEmbedding()
 }
 
 export interface DocSummary {
@@ -339,14 +369,21 @@ function vectorRanking(qvec: Float32Array, allowed: Set<string>): string[] {
  * identifiers) + semantic vectors (paraphrase), fused with reciprocal-rank
  * fusion. Falls back to BM25 alone while vectors are still being computed.
  */
-export async function searchPassages(query: string, docIds: string[], topK: number): Promise<Passage[]> {
+export async function searchPassages(
+  query: string,
+  docIds: string[],
+  topK: number,
+  queryVec?: Float32Array | null,
+): Promise<Passage[]> {
   const allowed = new Set(docIds)
   if (!allowed.size || bm25.size === 0) return []
 
   const rankings: string[][] = [keywordRanking(query, allowed)]
   if ([...allowed].some((d) => vectorsByDoc.has(d))) {
     try {
-      rankings.push(vectorRanking(await embedQuery(query), allowed))
+      // a caller running several searches for ONE question passes the vector in,
+      // so the query is embedded once instead of once per document (review P-01)
+      rankings.push(vectorRanking(queryVec ?? (await embedQuery(query)), allowed))
     } catch (e) {
       console.error('[library] vector search unavailable, using keyword search only:', e)
     }
@@ -376,6 +413,16 @@ export async function searchPassages(query: string, docIds: string[], topK: numb
     if (out.length >= topK) break
   }
   return out
+}
+
+/** Embed the query once for reuse across several searchPassages calls; null when semantics are unavailable. */
+export async function queryVector(query: string): Promise<Float32Array | null> {
+  if (!embedderAvailable()) return null
+  try {
+    return await embedQuery(query)
+  } catch {
+    return null
+  }
 }
 
 /** Remove a document's index and sidecars once nothing references it. */

@@ -4,11 +4,11 @@ title: How document search works
 category: Documents & search
 ---
 
-When you add a document, the app prepares it so questions can be answered quickly — even for very long files. Here is what happens, in plain terms.
+When you add a document, the app prepares it so questions can be answered quickly — even for very long files. This works the same for every supported format — PDF, Word, Excel (as tables), PowerPoint (by slide), Markdown, CSV, JSON and plain text. Here is what happens, in plain terms.
 
 ## Your document is read page by page
 
-The app **extracts the text of each page**. That text is then cut into small **overlapping sections** of roughly 350 tokens each (a token is about 4 characters of English text). Each section remembers **which page it came from** and **which heading it sits under**, so answers can cite the right place.
+The app **extracts the text of each page** (for spreadsheets: each sheet; for presentations: each slide). That text is then cut into small **overlapping sections** of roughly 350 tokens each (a token is about 4 characters of English text). Each section remembers **which page it came from** and **which heading it sits under**, so answers can cite the right place.
 
 ## Two kinds of search, working together
 

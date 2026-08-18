@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { BrowserWindow, app, dialog, session, shell } from 'electron'
+import { resolvePortableDirs } from './portable'
 
 let win: BrowserWindow | null = null
 
@@ -64,18 +65,42 @@ async function start(): Promise<void> {
     app.setAboutPanelOptions({ applicationName: 'BüttiMind - Local AI Studio' })
   }
   const userData = app.getPath('userData')
-  const storeDir = path.join(userData, 'data')
+  // portable mode: a BuettiMind-Data folder next to the .app carries the data
+  // (external-drive use) — without it, everything stays in userData as before
+  const portable = resolvePortableDirs(app.getPath('exe'), {
+    isDirectory: (p) => {
+      try {
+        return fs.statSync(p).isDirectory()
+      } catch {
+        return false
+      }
+    },
+    isWritable: (p) => {
+      try {
+        fs.accessSync(p, fs.constants.W_OK)
+        return true
+      } catch {
+        return false
+      }
+    },
+  })
+  const storeDir = portable ? portable.dataDir : path.join(userData, 'data')
   const userModels = path.join(userData, 'models')
   // 0o700: the store holds full document text — keep it readable only by this user
   fs.mkdirSync(storeDir, { recursive: true, mode: 0o700 })
   fs.mkdirSync(userModels, { recursive: true })
+  if (portable) fs.mkdirSync(portable.modelsDir, { recursive: true })
 
   const bundledModels = app.isPackaged
     ? path.join(process.resourcesPath, 'models')
     : path.join(app.getAppPath(), 'models')
 
   process.env.STORE_DIR = storeDir
-  process.env.MODELS_DIRS = [userModels, bundledModels].join(path.delimiter)
+  process.env.MODELS_DIRS = [...(portable ? [portable.modelsDir] : []), userModels, bundledModels].join(path.delimiter)
+  // the sd-cli image generator must live outside the asar to be executable
+  process.env.SDCPP_DIR = app.isPackaged
+    ? path.join(process.resourcesPath, 'sdcpp')
+    : path.join(app.getAppPath(), 'vendor', 'sdcpp')
 
   lockDownNetwork()
 

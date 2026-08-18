@@ -1,6 +1,7 @@
 import { CodeXml, FileText, Images, MessagesSquare } from 'lucide-react'
 import type { ImagesStatus } from '../../shared/types'
 import { Logo } from './Logo'
+import { t } from '../lib/i18n'
 
 export type AppView = 'home' | 'chat' | 'docs' | 'images' | 'code'
 
@@ -23,31 +24,31 @@ export function HomeScreen({ imagesStatus, onSelect }: HomeScreenProps) {
     hint?: string
   }> = [
     {
-      view: 'docs',
-      icon: FileText,
-      title: 'Documents',
-      desc: 'Upload documents and ask questions — answers come with page-level citations you can verify.',
-    },
-    {
       view: 'chat',
       icon: MessagesSquare,
-      title: 'Chat',
-      desc: 'Talk to the model directly — general questions, writing, brainstorming. No documents involved.',
+      title: t('home.chatTitle'),
+      desc: t('home.chatDesc'),
+    },
+    {
+      view: 'docs',
+      icon: FileText,
+      title: t('home.docsTitle'),
+      desc: t('home.docsDesc'),
     },
     {
       view: 'code',
       icon: CodeXml,
-      title: 'Code',
-      desc: 'Point at a local project folder — analyze the code, ask questions, write new code.',
+      title: t('home.codeTitle'),
+      desc: t('home.codeDesc'),
     },
     {
       view: 'images',
       icon: Images,
-      title: 'Images',
-      desc: 'Generate images from a text prompt, fully offline on this Mac.',
+      title: t('home.imagesTitle'),
+      desc: t('home.imagesDesc'),
       hint:
         imagesStatus && !imagesStatus.available
-          ? 'Needs Ollama with an image model — the section explains the setup.'
+          ? t('home.imagesHint')
           : undefined,
     },
   ]
@@ -59,9 +60,9 @@ export function HomeScreen({ imagesStatus, onSelect }: HomeScreenProps) {
         {/* the ONLY place the name is stacked: title + smaller subtitle */}
         <div className="flex flex-col items-center gap-0.5">
           <h1 className="text-xl font-semibold">BüttiMind</h1>
-          <p className="text-sm font-medium tracking-wide text-muted-foreground">Local AI Studio</p>
+          <p className="text-sm font-medium tracking-wide text-muted-foreground">{t('home.subtitle')}</p>
         </div>
-        <p className="text-sm text-muted-foreground">What do you want to do? Everything stays on this computer.</p>
+        <p className="text-sm text-muted-foreground">{t('home.question')}</p>
       </div>
       <div className="grid w-full max-w-4xl gap-4 sm:grid-cols-2 lg:grid-cols-4">
         {cards.map((c) => (
@@ -79,7 +80,7 @@ export function HomeScreen({ imagesStatus, onSelect }: HomeScreenProps) {
           </button>
         ))}
       </div>
-      <p className="text-xs text-muted-foreground">You can switch sections anytime from the top of the window.</p>
+      <p className="text-xs text-muted-foreground">{t('home.switchHint')}</p>
     </div>
   )
 }

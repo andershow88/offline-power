@@ -16,14 +16,16 @@ import {
 import type { ImageMeta, ImagesStatus } from '../../shared/types'
 import { api } from '../lib/api'
 import { errMsg, isAbortError } from '../lib/util'
+import { getLang, t } from '../lib/i18n'
+import { modelLabel, sortModelsByRank } from '../lib/modelNames'
 import { Button, Dropdown, MenuItem, Spinner, type ConfirmOptions } from './ui'
 
 const SIZE_PRESETS = [
-  { label: 'Square — 1024 × 1024', width: 1024, height: 1024 },
-  { label: 'Portrait — 768 × 1024', width: 768, height: 1024 },
-  { label: 'Landscape — 1024 × 768', width: 1024, height: 768 },
-  { label: 'Small square — 768 × 768', width: 768, height: 768 },
-  { label: 'Tiny square — 512 × 512', width: 512, height: 512 },
+  { labelKey: 'images.sizeSquare' as const, width: 1024, height: 1024 },
+  { labelKey: 'images.sizePortrait' as const, width: 768, height: 1024 },
+  { labelKey: 'images.sizeLandscape' as const, width: 1024, height: 768 },
+  { labelKey: 'images.sizeSmall' as const, width: 768, height: 768 },
+  { labelKey: 'images.sizeTiny' as const, width: 512, height: 512 },
 ]
 
 const STEP_CHOICES = [0, 4, 6, 8, 10, 12, 16, 20]
@@ -37,7 +39,7 @@ interface ImagesPanelProps {
 }
 
 /**
- * The Images section: prompt → local generation via Ollama → gallery under
+ * The Images section: prompt → local generation via bundled sd.cpp → gallery under
  * data/images. Enforces the one-model rule visually (the server enforces it
  * for real) and hides itself behind a setup explainer when no backend exists.
  */
@@ -120,6 +122,9 @@ export function ImagesPanel({ active, confirm, onHelp }: ImagesPanelProps) {
   )
 
   const currentModel = status?.models.find((m) => m.tag === model) ?? null
+  // AI-Library rank decides the dropdown order; alias decides the label
+  const orderedModels = sortModelsByRank('image', (status?.models ?? []).map((m) => m.tag))
+    .map((tag) => status!.models.find((m) => m.tag === tag)!)
   const busy = !!gen || enhancing
 
   async function enhance() {
@@ -151,7 +156,7 @@ export function ImagesPanel({ active, confirm, onHelp }: ImagesPanelProps) {
     setResult(null)
     const seedNum = seed.trim() === '' ? null : Number(seed.trim())
     if (seedNum !== null && (!Number.isInteger(seedNum) || seedNum < 0 || seedNum > 2147483647)) {
-      setError('Seed must be a whole number between 0 and 2147483647 — or leave it empty for random.')
+      setError(t('images.seedInvalid'))
       return
     }
     const ac = new AbortController()
@@ -176,9 +181,9 @@ export function ImagesPanel({ active, confirm, onHelp }: ImagesPanelProps) {
 
   async function remove(img: ImageMeta) {
     const ok = await confirm({
-      title: 'Delete image?',
-      body: 'This permanently removes the image file from this computer.',
-      confirmLabel: 'Delete',
+      title: t('images.deleteTitle'),
+      body: t('images.deleteBody'),
+      confirmLabel: t('common.delete'),
       danger: true,
     })
     if (!ok) return
@@ -213,18 +218,11 @@ export function ImagesPanel({ active, confirm, onHelp }: ImagesPanelProps) {
             <span className="grid h-10 w-10 place-items-center rounded-lg bg-muted text-muted-foreground">
               <Images className="size-5" />
             </span>
-            <h2 className="text-base font-semibold">Image generation is not set up yet</h2>
+            <h2 className="text-base font-semibold">{t('images.setupTitle')}</h2>
           </div>
-          <p className="mt-3 text-[13px] leading-relaxed text-muted-foreground">
-            This section uses <span className="font-medium text-foreground">Ollama</span> as a local image engine.
-            Everything runs on this Mac — the app itself never downloads anything.
-          </p>
+          <p className="mt-3 text-[13px] leading-relaxed text-muted-foreground">{t('images.setupIntro')}</p>
           <ol className="mt-3 space-y-2 text-[13px] leading-relaxed">
-            {[
-              <>Install Ollama from <code className="rounded bg-muted px-1">ollama.com</code> (one-time)</>,
-              <>In Terminal, run <code className="rounded bg-muted px-1">ollama pull x/z-image-turbo</code></>,
-              <>Keep Ollama running, then check again below</>,
-            ].map((step, i) => (
+            {[t('images.setupStep1'), t('images.setupStep2'), t('images.setupStep3')].map((step, i) => (
               <li key={i} className="flex items-start gap-2.5">
                 <span className="mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-full bg-muted text-[11px] font-medium text-muted-foreground">
                   {i + 1}
@@ -238,11 +236,11 @@ export function ImagesPanel({ active, confirm, onHelp }: ImagesPanelProps) {
               onClick={() => onHelp('creating-images')}
               className="cursor-pointer text-[13px] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
             >
-              Open the guide
+              {t('images.openGuide')}
             </button>
             <Button size="sm" onClick={refresh} disabled={statusLoading}>
               {statusLoading ? <Spinner className="size-3.5" /> : <RefreshCw className="size-3.5" />}
-              Check again
+              {t('images.checkAgain')}
             </Button>
           </div>
         </div>
@@ -259,19 +257,19 @@ export function ImagesPanel({ active, confirm, onHelp }: ImagesPanelProps) {
       {/* form column */}
       <div className="flex w-80 shrink-0 flex-col gap-4 overflow-y-auto border-r border-border p-4">
         <div>
-          <label className="text-xs font-medium text-muted-foreground">Image model</label>
+          <label className="text-xs font-medium text-muted-foreground">{t('images.model')}</label>
           <Dropdown
             align="left"
             trigger={
               <button className="mt-1 flex h-9 w-full cursor-pointer items-center justify-between gap-1.5 rounded-lg border border-border px-2.5 text-[13px] transition-colors hover:bg-accent">
-                <span className="truncate">{currentModel?.display ?? 'Select model'}</span>
+                <span className="truncate">{currentModel ? modelLabel('image', currentModel.tag, currentModel.display) : t('images.selectModel')}</span>
                 <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
               </button>
             }
           >
             {(close) => (
               <>
-                {(status?.models ?? []).map((m) => (
+                {orderedModels.map((m) => (
                   <MenuItem
                     key={m.tag}
                     icon={m.tag === model ? <Check className="size-3.5" /> : <span className="inline-block w-3.5" />}
@@ -280,7 +278,7 @@ export function ImagesPanel({ active, confirm, onHelp }: ImagesPanelProps) {
                       setModel(m.tag)
                     }}
                   >
-                    {m.display}
+                    {modelLabel('image', m.tag, m.display)}
                     {m.sizeGb ? <span className="ml-1 text-muted-foreground">({m.sizeGb} GB)</span> : null}
                   </MenuItem>
                 ))}
@@ -289,17 +287,17 @@ export function ImagesPanel({ active, confirm, onHelp }: ImagesPanelProps) {
           </Dropdown>
           {currentModel && (
             <p className="mt-1 text-[11px] text-muted-foreground">
-              Typically ~{currentModel.estSeconds} s per image on this Mac.
+              {t('images.perImage', { s: currentModel.estSeconds })}
             </p>
           )}
         </div>
 
         <div className="flex min-h-0 flex-col">
-          <label className="text-xs font-medium text-muted-foreground">Prompt</label>
+          <label className="text-xs font-medium text-muted-foreground">{t('images.prompt')}</label>
           <textarea
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
-            placeholder="Describe the image — English works best. Short idea? Use Enhance below."
+            placeholder={t('images.promptPlaceholder')}
             rows={6}
             maxLength={2000}
             className="mt-1 w-full resize-y rounded-lg border border-border bg-background p-2.5 text-[13px] leading-relaxed outline-none placeholder:text-muted-foreground focus:border-ring"
@@ -307,21 +305,21 @@ export function ImagesPanel({ active, confirm, onHelp }: ImagesPanelProps) {
           <button
             onClick={() => void enhance()}
             disabled={!enhancing && (!prompt.trim() || busy)}
-            title="The chat model turns your idea into a detailed English image prompt (runs before, never alongside, the image model)"
+            title={t('images.enhanceTitle')}
             className="mt-1.5 flex h-8 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-border text-[13px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:cursor-default disabled:opacity-50"
           >
             {enhancing ? <Spinner className="size-3.5" /> : <Wand2 className="size-3.5" />}
-            {enhancing ? 'Cancel enhancing' : 'Enhance prompt'}
+            {enhancing ? t('images.enhanceCancel') : t('images.enhance')}
           </button>
         </div>
 
         <div>
-          <label className="text-xs font-medium text-muted-foreground">Size</label>
+          <label className="text-xs font-medium text-muted-foreground">{t('images.size')}</label>
           <Dropdown
             align="left"
             trigger={
               <button className="mt-1 flex h-9 w-full cursor-pointer items-center justify-between gap-1.5 rounded-lg border border-border px-2.5 text-[13px] transition-colors hover:bg-accent">
-                <span className="truncate">{size.label}</span>
+                <span className="truncate">{t(size.labelKey)}</span>
                 <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
               </button>
             }
@@ -330,14 +328,14 @@ export function ImagesPanel({ active, confirm, onHelp }: ImagesPanelProps) {
               <>
                 {SIZE_PRESETS.map((s) => (
                   <MenuItem
-                    key={s.label}
+                    key={s.labelKey}
                     icon={s === size ? <Check className="size-3.5" /> : <span className="inline-block w-3.5" />}
                     onClick={() => {
                       close()
                       setSize(s)
                     }}
                   >
-                    {s.label}
+                    {t(s.labelKey)}
                   </MenuItem>
                 ))}
               </>
@@ -347,12 +345,12 @@ export function ImagesPanel({ active, confirm, onHelp }: ImagesPanelProps) {
 
         <div className="grid grid-cols-2 gap-3">
           <div>
-            <label className="text-xs font-medium text-muted-foreground">Steps</label>
+            <label className="text-xs font-medium text-muted-foreground">{t('images.steps')}</label>
             <Dropdown
               align="left"
               trigger={
                 <button className="mt-1 flex h-9 w-full cursor-pointer items-center justify-between gap-1.5 rounded-lg border border-border px-2.5 text-[13px] transition-colors hover:bg-accent">
-                  <span>{steps === 0 ? 'Default' : steps}</span>
+                  <span>{steps === 0 ? t('images.stepsDefault') : steps}</span>
                   <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
                 </button>
               }
@@ -368,7 +366,7 @@ export function ImagesPanel({ active, confirm, onHelp }: ImagesPanelProps) {
                         setSteps(s)
                       }}
                     >
-                      {s === 0 ? 'Default (recommended)' : String(s)}
+                      {s === 0 ? t('images.stepsDefaultRec') : String(s)}
                     </MenuItem>
                   ))}
                 </>
@@ -376,19 +374,19 @@ export function ImagesPanel({ active, confirm, onHelp }: ImagesPanelProps) {
             </Dropdown>
           </div>
           <div>
-            <label className="text-xs font-medium text-muted-foreground">Seed</label>
+            <label className="text-xs font-medium text-muted-foreground">{t('images.seed')}</label>
             <div className="mt-1 flex h-9 items-center rounded-lg border border-border pr-1">
               <input
                 value={seed}
                 onChange={(e) => setSeed(e.target.value.replace(/[^\d]/g, ''))}
-                placeholder="random"
+                placeholder={t('images.seedRandom')}
                 inputMode="numeric"
                 className="h-full w-full min-w-0 rounded-lg bg-transparent px-2.5 text-[13px] outline-none placeholder:text-muted-foreground"
               />
               {seed && (
                 <button
                   onClick={() => setSeed('')}
-                  title="Back to random"
+                  title={t('images.seedBack')}
                   className="grid h-6 w-6 shrink-0 cursor-pointer place-items-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
                 >
                   <Dices className="size-3.5" />
@@ -400,17 +398,16 @@ export function ImagesPanel({ active, confirm, onHelp }: ImagesPanelProps) {
 
         {gen ? (
           <Button variant="outline" onClick={() => abortRef.current?.abort()}>
-            <Square className="size-3.5" /> Cancel
+            <Square className="size-3.5" /> {t('common.cancel')}
           </Button>
         ) : (
           <Button onClick={() => void generate()} disabled={!prompt.trim() || !model || busy}>
-            <Sparkles className="size-3.5" /> Generate
+            <Sparkles className="size-3.5" /> {t('images.generate')}
           </Button>
         )}
 
         <p className="text-[11px] leading-relaxed text-muted-foreground">
-          One model at a time: generating frees the chat model first; the image model leaves memory right after the
-          image. Your next chat question simply reloads its model.
+          {t('images.oneModelNote')}
         </p>
       </div>
 
@@ -432,9 +429,9 @@ export function ImagesPanel({ active, confirm, onHelp }: ImagesPanelProps) {
         {gen && (
           <div className="mb-4 rounded-xl border border-border p-4">
             <div className="flex items-center justify-between text-[13px]">
-              <span className="font-medium">Generating…</span>
+              <span className="font-medium">{t('images.generating')}</span>
               <span className="text-muted-foreground">
-                {pct !== null ? `${pct} %` : currentModel ? `${elapsed} s of ~${currentModel.estSeconds} s` : `${elapsed} s`}
+                {pct !== null ? `${pct} %` : currentModel ? t('images.elapsedOf', { s: elapsed, est: currentModel.estSeconds }) : `${elapsed} s`}
               </span>
             </div>
             <div className="mt-2 h-2 overflow-hidden rounded-full bg-muted">
@@ -453,7 +450,7 @@ export function ImagesPanel({ active, confirm, onHelp }: ImagesPanelProps) {
               )}
             </div>
             <p className="mt-2 text-[11px] text-muted-foreground">
-              Press Esc or Cancel to stop. The image model is removed from memory as soon as the image is done.
+              {t('images.escToStop')}
             </p>
           </div>
         )}
@@ -472,12 +469,12 @@ export function ImagesPanel({ active, confirm, onHelp }: ImagesPanelProps) {
                 {result.prompt}
               </span>
               <span className="shrink-0">
-                {result.width}×{result.height} · seed {result.seed} · {fmtDuration(result.durationMs)}
+                {result.width}×{result.height} · {t('images.seedLabel')} {result.seed} · {fmtDuration(result.durationMs)}
               </span>
               <a
                 href={`/api/images/${result.id}/file`}
                 download={`${result.id}.png`}
-                title="Download"
+                title={t('common.download')}
                 className="grid h-7 w-7 shrink-0 cursor-pointer place-items-center rounded-md hover:bg-accent hover:text-foreground"
               >
                 <Download className="size-3.5" />
@@ -488,16 +485,18 @@ export function ImagesPanel({ active, confirm, onHelp }: ImagesPanelProps) {
 
         <div className="mb-2 flex items-center justify-between">
           <h3 className="text-xs font-medium text-muted-foreground">
-            Gallery {gallery.length > 0 && `— ${gallery.length} image${gallery.length === 1 ? '' : 's'}`}
+            {gallery.length > 0
+              ? t('images.galleryCount', { n: gallery.length, imgs: gallery.length === 1 ? t('images.image') : t('images.imagesWord') })
+              : t('images.gallery')}
           </h3>
-          {status?.running && !gen && <span className="text-[11px] text-muted-foreground">a generation is running…</span>}
+          {status?.running && !gen && <span className="text-[11px] text-muted-foreground">{t('images.runningElsewhere')}</span>}
         </div>
         {gallery.length === 0 && !gen ? (
           <div className="grid flex-1 place-items-center rounded-xl border border-dashed border-border p-8 text-center">
             <div className="flex flex-col items-center gap-2 text-muted-foreground">
               <Images className="size-8" />
-              <p className="text-sm">No images yet — describe one on the left and press Generate.</p>
-              <p className="text-xs">Images are saved locally under data/images and never leave this computer.</p>
+              <p className="text-sm">{t('images.emptyTitle')}</p>
+              <p className="text-xs">{t('images.emptyNote')}</p>
             </div>
           </div>
         ) : (
@@ -539,25 +538,25 @@ export function ImagesPanel({ active, confirm, onHelp }: ImagesPanelProps) {
               <p className="text-[13px] leading-relaxed">{lightbox.prompt}</p>
               <div className="mt-2 flex flex-wrap items-center gap-2 text-[12px] text-muted-foreground">
                 <span>
-                  {lightbox.width}×{lightbox.height} · steps {lightbox.steps === 0 ? 'default' : lightbox.steps} · seed{' '}
+                  {lightbox.width}×{lightbox.height} · {t('images.stepsLabel')} {lightbox.steps === 0 ? t('images.defaultWord') : lightbox.steps} · {t('images.seedLabel')}{' '}
                   {lightbox.seed} · {fmtDuration(lightbox.durationMs)} ·{' '}
-                  {new Date(lightbox.createdAt).toLocaleString('en-GB')}
+                  {new Date(lightbox.createdAt).toLocaleString(getLang() === 'de' ? 'de-DE' : 'en-GB')}
                 </span>
                 <span className="flex-1" />
                 <Button size="sm" variant="outline" onClick={() => reuse(lightbox)}>
-                  <RefreshCw className="size-3.5" /> Use settings
+                  <RefreshCw className="size-3.5" /> {t('images.useSettings')}
                 </Button>
                 <a href={`/api/images/${lightbox.id}/file`} download={`${lightbox.id}.png`}>
                   <Button size="sm" variant="outline">
-                    <Download className="size-3.5" /> Download
+                    <Download className="size-3.5" /> {t('common.download')}
                   </Button>
                 </a>
                 <Button size="sm" variant="outline" onClick={() => void remove(lightbox)}>
-                  <Trash2 className="size-3.5" /> Delete
+                  <Trash2 className="size-3.5" /> {t('common.delete')}
                 </Button>
                 <button
                   onClick={() => setLightbox(null)}
-                  title="Close"
+                  title={t('common.close')}
                   className="grid h-8 w-8 cursor-pointer place-items-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
                 >
                   <X className="size-4" />

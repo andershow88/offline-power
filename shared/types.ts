@@ -12,6 +12,23 @@ export interface Source {
   unit?: 'lines'
 }
 
+/** Outcome of one proposed edit after the user applied it. */
+export interface EditResultItem {
+  rel: string
+  status: 'applied' | 'failed'
+  reason?: string
+  created?: boolean
+}
+
+/** Attached to an assistant message once its proposed edits were applied. */
+export interface EditReport {
+  backupId: string
+  ts: number
+  results: EditResultItem[]
+  /** set when the user reverted this application */
+  revertedAt?: number
+}
+
 export interface Message {
   id: string
   role: Role
@@ -23,6 +40,8 @@ export interface Message {
   sources?: Source[]
   /** the model's reasoning for this answer — collapsed in the UI, expandable on demand */
   thinking?: string
+  /** result of applying this message's proposed code edits (code chats only) */
+  editReport?: EditReport
 }
 
 export interface DocMeta {
@@ -52,7 +71,12 @@ export interface Chat {
   section: Section
   /** absolute path of the project folder a code chat analyzes */
   codeFolder?: string | null
+  /** explorer selection: repo-relative paths the model should focus on (empty/absent = whole project) */
+  codeSelection?: string[] | null
 }
+
+/** Explorer selections beyond this defeat their own purpose (context is ~4K tokens). */
+export const MAX_CODE_SELECTION = 200
 
 export interface Folder {
   id: string
@@ -62,10 +86,25 @@ export interface Folder {
   section: Section
 }
 
+/** Model categories for aliases/ranking. Chat, Documents and the image-enhance LLM share one pool ('chat'); Code and the image models are independent. */
+export type ModelPrefCategory = 'chat' | 'code' | 'image'
+
+/** Per-model display preferences — presentation only, never used to load or address a model. */
+export interface ModelPref {
+  /** free display alias; empty/absent = show the technical name */
+  alias?: string
+  /** dropdown position: lower first; missing = after ranked entries, in the existing order */
+  rank?: number
+}
+
+export type ModelPrefs = Partial<Record<ModelPrefCategory, Record<string, ModelPref>>>
+
 export interface Settings {
   model: string
   /** model used by the Code section; lives in models/coding/ */
   codeModel?: string
+  /** aliases + dropdown ranks per category, keyed by the technical model name/tag */
+  modelPrefs?: ModelPrefs
 }
 
 export interface AppState {
@@ -97,6 +136,8 @@ export interface Health {
   contextSize: number | null
   /** documents still waiting to be embedded for search */
   pendingEmbeds?: number
+  /** persistence status — ok:false means the last store write failed (shown as a warning banner) */
+  save?: { ok: boolean; error: string | null }
 }
 
 /** One image model offered by the local image backend. */
@@ -135,7 +176,7 @@ export interface ImageMeta {
   createdAt: number
 }
 
-export const SUPPORTED_EXTENSIONS = ['pdf', 'docx', 'txt', 'md', 'markdown', 'csv', 'json', 'log']
+export const SUPPORTED_EXTENSIONS = ['pdf', 'docx', 'xlsx', 'pptx', 'txt', 'md', 'markdown', 'csv', 'json', 'log']
 
 /** Alternative spellings that should not appear separately in user-facing lists. */
 const EXTENSION_ALIASES = new Set(['markdown'])

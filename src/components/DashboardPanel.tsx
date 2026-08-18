@@ -1,6 +1,9 @@
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { ChevronDown, ChevronRight, X } from 'lucide-react'
-import { cx, displayModel, errMsg } from '../lib/util'
+import { cx, errMsg } from '../lib/util'
+import { apiFetch } from '../lib/api'
+import { getLang, t } from '../lib/i18n'
+import { modelLabel, sortModelsByRank } from '../lib/modelNames'
 import { Spinner } from './ui'
 
 interface MemoryReport {
@@ -51,7 +54,7 @@ const GB = 1024 ** 3
 /** bytes → "X.X MB" below 1 GB, "X.X GB" above */
 const fmtBytes = (b: number) => (b >= GB ? `${(b / GB).toFixed(1)} GB` : `${(b / MB).toFixed(1)} MB`)
 const fmtGb = (b: number) => `${(b / GB).toFixed(1)} GB`
-const fmtInt = (n: number) => n.toLocaleString('en-US')
+const fmtInt = (n: number) => n.toLocaleString(getLang() === 'de' ? 'de-DE' : 'en-US')
 
 /** Local calendar date as YYYY-MM-DD — the statistics API works in dates, not timestamps. */
 const localDay = (d: Date) =>
@@ -65,14 +68,14 @@ const daysAgo = (n: number) => {
 
 type Preset = 'today' | '7d' | '30d' | '90d' | 'all' | 'custom'
 
-const PRESETS: Array<{ id: Preset; label: string }> = [
-  { id: 'today', label: 'Today' },
-  { id: '7d', label: '7 days' },
-  { id: '30d', label: '30 days' },
-  { id: '90d', label: '90 days' },
-  { id: 'all', label: 'All time' },
-  { id: 'custom', label: 'Custom' },
-]
+const PRESETS = [
+  { id: 'today', labelKey: 'dash.today' },
+  { id: '7d', labelKey: 'dash.7d' },
+  { id: '30d', labelKey: 'dash.30d' },
+  { id: '90d', labelKey: 'dash.90d' },
+  { id: 'all', labelKey: 'dash.allTime' },
+  { id: 'custom', labelKey: 'dash.custom' },
+] as const
 
 function rangeFor(preset: Preset, customFrom: string, customTo: string): { from?: string; to?: string } {
   const today = localDay(new Date())
@@ -101,12 +104,13 @@ const CHIP: Record<Level, string> = {
   info: 'bg-muted text-muted-foreground',
 }
 
-const CHIP_LABEL: Record<Level, string> = { ok: 'Healthy', warn: 'Attention', bad: 'Critical', info: 'Info' }
+const chipLabel = (level: Level): string =>
+  level === 'ok' ? t('dash.healthy') : level === 'warn' ? t('dash.attention') : level === 'bad' ? t('dash.critical') : t('dash.info')
 
 function Chip({ level, label }: { level: Level; label?: string }) {
   return (
     <span className={cx('rounded-full px-2 py-0.5 text-[11px] font-medium', CHIP[level])}>
-      {label ?? CHIP_LABEL[level]}
+      {label ?? chipLabel(level)}
     </span>
   )
 }
@@ -142,7 +146,7 @@ function Card({ label, value, sub, danger }: { label: string; value: string; sub
 /** Questions per day as plain divs — one flex column per day, height scaled to the busiest day. */
 function DailyChart({ daily, from, to }: { daily: Statistics['daily']; from?: string; to?: string }) {
   if (daily.length === 0) {
-    return <p className="text-sm text-muted-foreground">No questions in this period yet.</p>
+    return <p className="text-sm text-muted-foreground">{t('dash.noQuestions')}</p>
   }
   const parse = (day: string) => {
     const [y, m, d] = day.split('-').map(Number)
@@ -165,7 +169,7 @@ function DailyChart({ daily, from, to }: { daily: Statistics['daily']; from?: st
     days.push({ day: key, n: byDay.get(key) ?? 0 })
   }
   if (days.length === 0) {
-    return <p className="text-sm text-muted-foreground">No questions in this period yet.</p>
+    return <p className="text-sm text-muted-foreground">{t('dash.noQuestions')}</p>
   }
   const max = Math.max(1, ...days.map((x) => x.n))
   return (
@@ -174,7 +178,7 @@ function DailyChart({ daily, from, to }: { daily: Statistics['daily']; from?: st
         {days.map((x) => (
           <div
             key={x.day}
-            title={`${x.day} — ${x.n} ${x.n === 1 ? 'question' : 'questions'}`}
+            title={`${x.day} — ${x.n} ${x.n === 1 ? t('dash.questionWord') : t('dash.questionsWord')}`}
             className="flex h-full flex-1 items-end"
           >
             {x.n > 0 && (
@@ -219,7 +223,7 @@ function HealthRow({
           onClick={() => onHelp('warnings-and-status')}
           className="mt-1.5 cursor-pointer text-xs underline underline-offset-2 hover:opacity-80"
         >
-          Learn more
+          {t('common.learnMore')}
         </button>
       )}
     </div>
@@ -234,20 +238,57 @@ const TOKENS_PER_CHUNK = 390 // measured average chunk size
 const EMBED_TOKENS_PER_S = 5_686 // embedding throughput measured on this machine
 const VECTOR_BYTES_PER_CHUNK = 4 * 1024 // 4 KB of vectors per chunk
 
-type EstModel = 'qwen3-1.7b-param' | 'qwen3-4b-param' | 'qwen3-8b-Param'
-// typical 4-bit .gguf file sizes, used for the RAM headroom check
+type EstModel =
+  | 'qwen3-1.7b-param'
+  | 'llama3.2-3b'
+  | 'qwen3-4b-param'
+  | 'llama3.1-8b'
+  | 'qwen3-8b-Param'
+  | 'qwen3-14b'
+// .gguf file sizes of the bundled models, used for the RAM headroom check
 const MODEL_GB: Record<EstModel, number> = {
   'qwen3-1.7b-param': 1.4,
+  'llama3.2-3b': 2.0,
   'qwen3-4b-param': 2.5,
+  'llama3.1-8b': 4.9,
   'qwen3-8b-Param': 5.2,
+  'qwen3-14b': 9.3,
 }
-// per-question bands incl. reasoning, anchored on real measurements of this
-// machine (1.7B ≈ 5.6 s total, 4B 10–25 s observed); Speed = lower half,
-// Quality = upper half. Estimates, not guarantees.
+// per-question bands incl. reasoning. The 1.7B/4B/8B bands are real
+// measurements on this machine class; bands marked ≈ are scaled from those by
+// model size (14B additionally anchored on a measured 8B-vs-14B comparison).
 const RESPONSE_BAND: Record<EstModel, { speed: string; quality: string }> = {
   'qwen3-1.7b-param': { speed: '4–9 s', quality: '7–14 s' },
+  'llama3.2-3b': { speed: '≈ 8–14 s', quality: '≈ 11–20 s' },
   'qwen3-4b-param': { speed: '10–18 s', quality: '14–25 s' },
+  'llama3.1-8b': { speed: '≈ 14–24 s', quality: '≈ 18–35 s' },
   'qwen3-8b-Param': { speed: '14–24 s', quality: '18–35 s' },
+  'qwen3-14b': { speed: '≈ 24–41 s', quality: '≈ 31–60 s' },
+}
+/** Estimator options follow the same AI-Library rank as the chat dropdown (prefs are keyed by filename). */
+const estModelsOrdered = (): EstModel[] =>
+  sortModelsByRank('chat', (Object.keys(MODEL_GB) as EstModel[]).map((m) => `${m}.gguf`)).map(
+    (f) => f.replace(/\.gguf$/i, '') as EstModel,
+  )
+
+// image generation: anchored on real measurements of this machine
+// (z-image-turbo 512² = 22 s and 1024² = 72 s; flux2-klein 768² = 20 s),
+// other sizes interpolated/scaled linearly by pixel count.
+type EstImgModel = 'z-image-turbo' | 'flux2-klein'
+const IMG_SIZES = [
+  { label: '1024 × 1024', px: 1024 * 1024 },
+  { label: '1024 × 768', px: 1024 * 768 },
+  { label: '768 × 768', px: 768 * 768 },
+  { label: '512 × 512', px: 512 * 512 },
+] as const
+function imageSeconds(model: EstImgModel, px: number): { s: number; measured: boolean } {
+  if (model === 'z-image-turbo') {
+    const a = 512 * 512
+    const b = 1024 * 1024
+    const s = Math.round(22 + ((72 - 22) * (px - a)) / (b - a))
+    return { s, measured: px === a || px === b }
+  }
+  return { s: Math.max(6, Math.round((20 * px) / (768 * 768))), measured: px === 768 * 768 }
 }
 
 const fmtDur = (s: number) => (s < 90 ? `${Math.max(1, Math.round(s))} s` : `${Math.round(s / 60)} min`)
@@ -277,6 +318,8 @@ export function DashboardPanel({
   const [estPages, setEstPages] = useState(100)
   const [estModel, setEstModel] = useState<EstModel>('qwen3-4b-param')
   const [estPriority, setEstPriority] = useState<'speed' | 'quality'>('speed')
+  const [estImgModel, setEstImgModel] = useState<EstImgModel>('z-image-turbo')
+  const [estImgSize, setEstImgSize] = useState<(typeof IMG_SIZES)[number]>(IMG_SIZES[0])
   const estRef = useRef<HTMLElement>(null)
   // opening the estimator scrolls it fully into view — it sits at the panel's bottom
   useEffect(() => {
@@ -288,9 +331,9 @@ export function DashboardPanel({
     if (!open) return
     setStats(null)
     setStatsError(null)
-    fetch('/api/stats')
+    apiFetch('/api/stats')
       .then(async (r) => {
-        if (!r.ok) throw new Error(`Request failed (${r.status})`)
+        if (!r.ok) throw new Error(t('common.requestFailed', { status: r.status }))
         return (await r.json()) as Stats
       })
       .then(setStats)
@@ -306,9 +349,9 @@ export function DashboardPanel({
     const qs = params.toString()
     let cancelled = false
     setStatLoading(true)
-    fetch(qs ? `/api/statistics?${qs}` : '/api/statistics')
+    apiFetch(qs ? `/api/statistics?${qs}` : '/api/statistics')
       .then(async (r) => {
-        if (!r.ok) throw new Error(`Request failed (${r.status})`)
+        if (!r.ok) throw new Error(t('common.requestFailed', { status: r.status }))
         return (await r.json()) as { stats: Statistics }
       })
       .then((j) => {
@@ -367,10 +410,11 @@ export function DashboardPanel({
   // verdict uses the UPPER end of the chunk range — estimates carry safety margins
   const verdict: { label: string; level: Level } =
     (availGb !== null && MODEL_GB[estModel] + 1.5 > availGb) || chunksMax >= 60_000
-      ? { label: 'May be unstable', level: 'bad' }
+      ? { label: t('est.unstable'), level: 'bad' }
       : chunksMax >= 25_000
-        ? { label: 'Heavy', level: 'warn' }
-        : { label: 'Comfortable', level: 'ok' }
+        ? { label: t('est.heavy'), level: 'warn' }
+        : { label: t('est.comfortable'), level: 'ok' }
+  const imgEst = imageSeconds(estImgModel, estImgSize.px)
 
   return (
     <div className="fixed inset-0 z-50 grid place-items-center bg-black/40 p-4" onClick={onClose}>
@@ -381,9 +425,9 @@ export function DashboardPanel({
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex shrink-0 items-center justify-between border-b border-border px-5 py-3">
-          <h2 className="text-base font-semibold">Dashboard</h2>
+          <h2 className="text-base font-semibold">{t('dash.title')}</h2>
           <button
-            title="Close"
+            title={t('common.close')}
             onClick={onClose}
             className="grid h-7 w-7 cursor-pointer place-items-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
           >
@@ -403,7 +447,7 @@ export function DashboardPanel({
                     preset === p.id ? 'bg-accent font-medium' : 'text-muted-foreground hover:bg-accent/60',
                   )}
                 >
-                  {p.label}
+                  {t(p.labelKey)}
                 </button>
               ))}
             </div>
@@ -415,7 +459,7 @@ export function DashboardPanel({
                   onChange={(e) => setCustomFrom(e.target.value)}
                   className="rounded-lg border border-border bg-background px-2 py-1 text-[13px] outline-none [color-scheme:light] focus:border-ring dark:[color-scheme:dark]"
                 />
-                <span className="text-xs text-muted-foreground">to</span>
+                <span className="text-xs text-muted-foreground">{t('dash.rangeTo')}</span>
                 <input
                   type="date"
                   value={customTo}
@@ -433,55 +477,55 @@ export function DashboardPanel({
           )}
           {!stat && !statError && (
             <div className="flex items-center justify-center gap-2 py-10 text-sm text-muted-foreground">
-              <Spinner className="size-4" /> Loading…
+              <Spinner className="size-4" /> {t('common.loading')}
             </div>
           )}
 
           {stat && (
             <div className={cx('space-y-6', statLoading && 'opacity-60')}>
               <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
-                <Card label="Questions asked" value={fmtInt(stat.questions)} />
+                <Card label={t('dash.questionsAsked')} value={fmtInt(stat.questions)} />
                 <Card
-                  label="Document search · chat-only"
+                  label={t('dash.searchVsChat')}
                   value={`${fmtInt(stat.retrievals)} · ${fmtInt(stat.chatOnly)}`}
-                  sub="with documents vs chat-only"
+                  sub={t('dash.searchVsChatSub')}
                 />
                 <Card
-                  label="Avg response time"
+                  label={t('dash.avgResponse')}
                   value={`${(stat.avgTotalMs / 1000).toFixed(1)} s`}
-                  sub={`first token avg ${(stat.avgTtftMs / 1000).toFixed(1)} s`}
+                  sub={t('dash.firstTokenAvg', { s: (stat.avgTtftMs / 1000).toFixed(1) })}
                 />
-                <Card label="Chats" value={stats ? fmtInt(stats.chats.count) : '—'} />
+                <Card label={t('dash.chats')} value={stats ? fmtInt(stats.chats.count) : '—'} />
                 <Card
-                  label="Documents"
+                  label={t('dash.documents')}
                   value={stats ? fmtInt(docs.length) : '—'}
                   sub={stats ? fmtBytes(docBytes) : undefined}
                 />
                 <Card
-                  label="Storage used"
+                  label={t('dash.storageUsed')}
                   value={stats ? fmtBytes(stats.data.storeBytes + stats.data.libraryBytes + stats.data.imagesBytes) : '—'}
-                  sub={stats && stats.data.imagesBytes > 0 ? `images ${fmtBytes(stats.data.imagesBytes)}` : undefined}
+                  sub={stats && stats.data.imagesBytes > 0 ? t('dash.imagesPart', { size: fmtBytes(stats.data.imagesBytes) }) : undefined}
                 />
                 {(stat.images > 0 || (stats?.images.count ?? 0) > 0) && (
                   <Card
-                    label="Images generated"
+                    label={t('dash.imagesGenerated')}
                     value={fmtInt(stat.images)}
                     sub={
                       stat.images > 0
-                        ? `avg ${(stat.avgImageMs / 1000).toFixed(0)} s each · ${stats ? fmtInt(stats.images.count) : '—'} stored`
-                        : `${stats ? fmtInt(stats.images.count) : '—'} stored`
+                        ? t('dash.imagesAvg', { s: (stat.avgImageMs / 1000).toFixed(0), stored: stats ? fmtInt(stats.images.count) : '—' })
+                        : t('dash.imagesStored', { stored: stats ? fmtInt(stats.images.count) : '—' })
                     }
                   />
                 )}
-                {stat.errors > 0 && <Card label="Errors" value={fmtInt(stat.errors)} danger />}
+                {stat.errors > 0 && <Card label={t('dash.errors')} value={fmtInt(stat.errors)} danger />}
               </div>
 
-              <Section title="Questions per day">
+              <Section title={t('dash.questionsPerDay')}>
                 <DailyChart daily={stat.daily} from={from} to={to} />
               </Section>
 
               {stat.perDoc.length > 0 && (
-                <Section title="Documents by usage">
+                <Section title={t('dash.docsByUsage')}>
                   <div className="space-y-1">
                     {stat.perDoc.slice(0, 8).map((d) => (
                       <div key={d.name} className="flex items-baseline justify-between gap-3 text-[13px]">
@@ -498,17 +542,17 @@ export function DashboardPanel({
           )}
 
           {stats && (
-            <Section title="Health">
+            <Section title={t('dash.health')}>
               <div className="space-y-2">
                 <HealthRow
                   title="RAM"
                   level={ramLevel}
-                  value={report ? `${fmtGb(report.used)} of ${fmtGb(report.total)} used (${report.usedPct} %)` : '—'}
+                  value={report ? t('dash.ramUsed', { used: fmtGb(report.used), total: fmtGb(report.total), pct: report.usedPct }) : '—'}
                   onHelp={onHelp}
                 >
                   {report && (
                     <>
-                      <div>{fmtGb(report.available)} available</div>
+                      <div>{t('dash.available', { avail: fmtGb(report.available) })}</div>
                       {report.status !== 'healthy' && (
                         <>
                           <div className="mt-1">{report.threshold}</div>
@@ -525,30 +569,30 @@ export function DashboardPanel({
                   value={
                     engine
                       ? engine.unified
-                        ? `${fmtGb(engine.vramUsed)} used`
-                        : `${fmtGb(engine.vramUsed)} of ${fmtGb(engine.vramTotal)}`
-                      : 'No model loaded'
+                        ? t('dash.vramUsed', { used: fmtGb(engine.vramUsed) })
+                        : t('dash.vramOf', { used: fmtGb(engine.vramUsed), total: fmtGb(engine.vramTotal) })
+                      : t('dash.noModelLoaded')
                   }
                 >
-                  {engine?.unified && 'Unified memory — shared with RAM'}
+                  {engine?.unified && t('dash.unifiedNote')}
                 </HealthRow>
                 <HealthRow
                   title="Disk"
                   level={diskLevel}
-                  value={disk ? `${fmtGb(disk.free)} free of ${fmtGb(disk.total)}` : 'Not available'}
+                  value={disk ? t('dash.diskFree', { free: fmtGb(disk.free), total: fmtGb(disk.total) }) : t('dash.notAvailable')}
                   onHelp={onHelp}
                 >
-                  {diskLevel === 'warn' && 'Free space is getting low — consider clearing some room.'}
-                  {diskLevel === 'bad' && 'Very little free space — indexing new documents may fail.'}
+                  {diskLevel === 'warn' && t('dash.diskWarn')}
+                  {diskLevel === 'bad' && t('dash.diskBad')}
                 </HealthRow>
                 <HealthRow
-                  title="Context"
+                  title={t('dash.context')}
                   level="info"
-                  value={stats.models.contextSize ? `${fmtInt(stats.models.contextSize)} tokens` : '—'}
+                  value={stats.models.contextSize ? t('dash.tokens', { n: fmtInt(stats.models.contextSize) }) : '—'}
                 >
                   {stats.models.loaded.length > 0
-                    ? `In memory: ${stats.models.loaded.map((m) => `${displayModel(m.name)} (${m.sizeGb} GB)`).join(', ')}`
-                    : 'No model in memory'}
+                    ? t('dash.inMemoryList', { list: stats.models.loaded.map((m) => `${modelLabel(['chat', 'code'], m.name)} (${m.sizeGb} GB)`).join(', ') })
+                    : t('dash.noModelInMemory')}
                 </HealthRow>
               </div>
             </Section>
@@ -560,13 +604,13 @@ export function DashboardPanel({
               className="flex cursor-pointer items-center gap-1 text-[11px] font-medium uppercase tracking-wider text-muted-foreground transition-colors hover:text-foreground"
             >
               {estOpen ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
-              Capacity estimator
+              {t('est.title')}
             </button>
             {estOpen && (
               <div className="mt-2 rounded-xl border border-border p-3.5">
                 <div className="grid grid-cols-2 gap-3">
                   <label className="text-xs text-muted-foreground">
-                    Documents
+                    {t('est.docs')}
                     <input
                       type="number"
                       min={1}
@@ -576,7 +620,7 @@ export function DashboardPanel({
                     />
                   </label>
                   <label className="text-xs text-muted-foreground">
-                    Pages per document
+                    {t('est.pagesPerDoc')}
                     <input
                       type="number"
                       min={1}
@@ -586,19 +630,21 @@ export function DashboardPanel({
                     />
                   </label>
                   <label className="text-xs text-muted-foreground">
-                    Model
+                    {t('est.model')}
                     <select
                       value={estModel}
                       onChange={(e) => setEstModel(e.target.value as EstModel)}
                       className={estimatorInput}
                     >
-                      <option value="qwen3-1.7b-param">qwen3-1.7b-param</option>
-                      <option value="qwen3-4b-param">qwen3-4b-param</option>
-                      <option value="qwen3-8b-Param">qwen3-8b-Param</option>
+                      {estModelsOrdered().map((m) => (
+                        <option key={m} value={m}>
+                          {modelLabel('chat', `${m}.gguf`, m)} ({MODEL_GB[m]} GB)
+                        </option>
+                      ))}
                     </select>
                   </label>
                   <div className="text-xs text-muted-foreground">
-                    Priority
+                    {t('est.priority')}
                     <div className="mt-1 flex overflow-hidden rounded-lg border border-border">
                       {(['speed', 'quality'] as const).map((p) => (
                         <button
@@ -611,32 +657,67 @@ export function DashboardPanel({
                               : 'hover:bg-accent/60',
                           )}
                         >
-                          {p === 'speed' ? 'Speed' : 'Quality'}
+                          {p === 'speed' ? t('est.speed') : t('est.quality')}
                         </button>
                       ))}
                     </div>
                   </div>
                 </div>
                 <div className="mt-3 space-y-1 border-t border-border pt-3">
-                  <Row label="Extracted text" value={`≈ ${(chars / MB).toFixed(chars / MB < 10 ? 1 : 0)} MB`} />
-                  <Row label="Chunks" value={`${fmtInt(chunksMin)} – ${fmtInt(chunksMax)}`} />
+                  <Row label={t('est.extracted')} value={`≈ ${(chars / MB).toFixed(chars / MB < 10 ? 1 : 0)} MB`} />
+                  <Row label={t('est.chunks')} value={`${fmtInt(chunksMin)} – ${fmtInt(chunksMax)}`} />
                   <Row
-                    label="Index size on disk"
+                    label={t('est.indexSize')}
                     value={`${fmtInt(Math.round(indexMbMin))} – ${fmtInt(Math.round(indexMbMax))} MB`}
                   />
-                  <Row label="Indexing time" value={`${fmtDur(embedSecMin)} – ${fmtDur(embedSecMax)}`} />
-                  <Row label="Per-question response" value={responseBand} />
-                  <Row
-                    label="Memory the model needs"
-                    value={`≈ ${(MODEL_GB[estModel] + 1.5).toFixed(1)} GB while answering`}
-                  />
+                  <Row label={t('est.indexTime')} value={`${fmtDur(embedSecMin)} – ${fmtDur(embedSecMax)}`} />
+                  <Row label={t('est.perQuestion')} value={responseBand} />
+                  <Row label={t('est.memoryNeeded')} value={t('est.whileAnswering', { gb: (MODEL_GB[estModel] + 1.5).toFixed(1) })} />
                   <div className="flex items-center justify-between gap-3 pt-1 text-sm">
-                    <span className="text-muted-foreground">Verdict</span>
+                    <span className="text-muted-foreground">{t('est.verdict')}</span>
                     <Chip level={verdict.level} label={verdict.label} />
                   </div>
                 </div>
+                <div className="mt-3 border-t border-border pt-3">
+                  <div className="mb-2 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+                    {t('est.imagesTitle')}
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <label className="text-xs text-muted-foreground">
+                      {t('est.imageModel')}
+                      <select
+                        value={estImgModel}
+                        onChange={(e) => setEstImgModel(e.target.value as EstImgModel)}
+                        className={estimatorInput}
+                      >
+                        <option value="z-image-turbo">z-image-turbo</option>
+                        <option value="flux2-klein">flux2-klein</option>
+                      </select>
+                    </label>
+                    <label className="text-xs text-muted-foreground">
+                      {t('est.imageSize')}
+                      <select
+                        value={estImgSize.label}
+                        onChange={(e) => setEstImgSize(IMG_SIZES.find((x) => x.label === e.target.value) ?? IMG_SIZES[0])}
+                        className={estimatorInput}
+                      >
+                        {IMG_SIZES.map((x) => (
+                          <option key={x.label} value={x.label}>
+                            {x.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+                  <div className="mt-2">
+                    <Row
+                      label={t('est.imageTime')}
+                      value={`≈ ${imgEst.s} s (${imgEst.measured ? t('est.imageMeasured') : t('est.imageScaled')})`}
+                    />
+                  </div>
+                </div>
                 <p className="mt-3 text-xs text-muted-foreground">
-                  Estimates from measurements on this machine, with safety margins — not guarantees.
+                  {t('est.footnote')} {t('est.scaledNote')}
                 </p>
               </div>
             )}

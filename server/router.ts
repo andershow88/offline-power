@@ -101,5 +101,9 @@ export function decideRoute(input: RouteInput): RouteDecision {
 
 /** Comparison-style questions need passages from EVERY document, not a global top-8. */
 export function isComparison(question: string): boolean {
-  return /\b(?:compare|comparison|difference|differences|differ|versus|vs\.?)\b/i.test(question)
+  // English and German — the built-in German suggestion chip says "Vergleiche
+  // die Dokumente", which must trigger the per-document quota too (review M-09)
+  return /\b(?:compare|comparison|difference|differences|differ|versus|vs\.?|vergleich\w*|unterschied\w*|unterscheid\w*|gegenüberstellung)\b/i.test(
+    question,
+  )
 }

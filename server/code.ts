@@ -9,6 +9,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { Bm25Index } from './bm25'
+import { parseDocument } from './parse'
 
 /** File types worth reading as code/config/docs. */
 const CODE_EXTENSIONS = new Set([
@@ -37,14 +38,31 @@ const BINARY_EXTENSIONS = new Set([
   'zip', 'tar', 'gz', 'bz2', 'xz', 'zst', '7z', 'rar', 'dmg', 'iso', 'jar', 'war',
   'exe', 'dll', 'so', 'dylib', 'a', 'o', 'obj', 'bin', 'class', 'pyc', 'pyo', 'wasm',
   'woff', 'woff2', 'ttf', 'otf', 'eot',
-  'pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'pages', 'numbers', 'key',
+  'doc', 'xls', 'ppt', 'pages', 'numbers', 'key',
   'gguf', 'onnx', 'pt', 'pth', 'safetensors', 'ckpt',
   'db', 'sqlite', 'sqlite3', 'realm', 'parquet', 'feather', 'arrow',
   'lock', 'lockb', 'node', 'map',
 ])
 
-/** Directories that are never part of the user's own source. */
-const IGNORE_DIRS = new Set([
+/**
+ * Documents inside a project folder that are worth READING AS TEXT: parsed
+ * via the document parsers (not the raw-byte reader) and then indexed,
+ * previewed and selected exactly like source files.
+ */
+const OFFICE_EXTENSIONS = new Set(['pdf', 'docx', 'xlsx', 'pptx'])
+/** Raw-file cap for office documents (they are compressed; text is capped separately). */
+const MAX_OFFICE_FILE_BYTES = 15 * 1024 * 1024
+/** Cap on the EXTRACTED text per office file — keeps one giant PDF from eating the index. */
+const MAX_OFFICE_TEXT_CHARS = 300 * 1024
+
+/** Is this a document the scanner should parse instead of read? Exported for tests. */
+export function isOfficeFile(name: string): boolean {
+  const dot = name.lastIndexOf('.')
+  return dot > 0 && OFFICE_EXTENSIONS.has(name.slice(dot + 1).toLowerCase())
+}
+
+/** Directories that are never part of the user's own source. Exported: the edit pipeline refuses to write into them. */
+export const IGNORE_DIRS = new Set([
   'node_modules', '.git', '.svn', '.hg', 'dist', 'dist-electron', 'dist-release', 'build', 'out', 'target',
   'venv', '.venv', 'env', '__pycache__', '.pytest_cache', '.mypy_cache', '.ruff_cache',
   'pods', 'deriveddata', '.next', '.nuxt', '.cache', 'coverage', 'vendor', '.idea', '.vscode', '.gradle',
@@ -54,7 +72,8 @@ const IGNORE_DIRS = new Set([
 /** Deep enough for any real project layout; symlinks are skipped, so no cycles. */
 const MAX_DEPTH = 24
 const MAX_FILES = 2000
-const MAX_FILE_BYTES = 512 * 1024
+/** Exported: the edit pipeline enforces the same per-file cap as the scanner. */
+export const MAX_FILE_BYTES = 512 * 1024
 const MAX_TOTAL_BYTES = 24 * 1024 * 1024
 /** Line-based chunking: big enough for a whole function, small enough to cite. */
 const CHUNK_LINES = 60
@@ -74,6 +93,14 @@ export interface CodeChunk {
   text: string
 }
 
+/** Office document found by the sync walk — text extraction happens async in getIndex. */
+export interface OfficePending {
+  rel: string
+  abs: string
+  size: number
+  mtimeMs: number
+}
+
 export interface CodeScan {
   root: string
   files: CodeFile[]
@@ -81,6 +108,8 @@ export interface CodeScan {
   totalBytes: number
   /** true when file/byte caps cut the scan short — surfaced, never silent */
   truncated: boolean
+  /** office documents awaiting text extraction (merged into files/chunks by getIndex) */
+  officePending: OfficePending[]
 }
 
 /** Is this a file with a KNOWN code/config extension? Exported for tests. */
@@ -133,6 +162,7 @@ function looksBinary(buf: Buffer): boolean {
 export function scanFolder(root: string): CodeScan {
   const files: CodeFile[] = []
   const chunks: CodeChunk[] = []
+  const officePending: OfficePending[] = []
   let totalBytes = 0
   let truncated = false
 
@@ -160,7 +190,23 @@ export function scanFolder(root: string): CodeScan {
         if (!IGNORE_DIRS.has(e.name.toLowerCase())) walk(full, depth + 1)
         continue
       }
-      if (!e.isFile() || !isWorthReading(e.name)) continue
+      if (!e.isFile()) continue
+      // office documents are collected for async parsing, never byte-read here
+      if (isOfficeFile(e.name)) {
+        try {
+          const stat = fs.statSync(full)
+          if (stat.size > MAX_OFFICE_FILE_BYTES) {
+            truncated = true
+          } else if (stat.size > 0) {
+            const rel = path.relative(root, full).split(path.sep).join('/')
+            officePending.push({ rel, abs: full, size: stat.size, mtimeMs: stat.mtimeMs })
+          }
+        } catch {
+          /* unreadable — skip */
+        }
+        continue
+      }
+      if (!isWorthReading(e.name)) continue
       let buf: Buffer
       try {
         const stat = fs.statSync(full)
@@ -179,7 +225,62 @@ export function scanFolder(root: string): CodeScan {
   }
 
   walk(root, 0)
-  return { root, files, chunks, totalBytes, truncated }
+  return { root, files, chunks, totalBytes, truncated, officePending }
+}
+
+// ---------- office text extraction (cached per file) ----------
+
+/**
+ * Break the rare kilometer-long extracted line (PDFs love those) into
+ * chunkable pieces near the target width, preferring spaces. Exported for tests.
+ */
+export function wrapLongLines(text: string, width = 300): string {
+  return text
+    .split('\n')
+    .map((line) => {
+      if (line.length <= width * 1.5) return line
+      const out: string[] = []
+      let rest = line
+      while (rest.length > width * 1.5) {
+        let cut = rest.lastIndexOf(' ', width)
+        if (cut < width / 2) cut = width
+        out.push(rest.slice(0, cut))
+        rest = rest.slice(cut).trimStart()
+      }
+      if (rest) out.push(rest)
+      return out.join('\n')
+    })
+    .join('\n')
+}
+
+/** Extraction results keyed by absolute path; a changed mtime/size re-parses. */
+const officeCache = new Map<string, { mtimeMs: number; size: number; text: string | null }>()
+
+/**
+ * Extracted text of one office document, with page/sheet/slide labels so the
+ * preview and the model share the same orientation. null = unparseable
+ * (cached too — a broken file must not be re-parsed on every 15 s rescan).
+ */
+async function officeText(o: OfficePending): Promise<string | null> {
+  const hit = officeCache.get(o.abs)
+  if (hit && hit.mtimeMs === o.mtimeMs && hit.size === o.size) return hit.text
+  let text: string | null = null
+  try {
+    const buf = fs.readFileSync(o.abs)
+    const parsed = await parseDocument(path.basename(o.rel), buf)
+    const label = parsed.realPages ? 'p.' : 'part'
+    let joined = parsed.pages
+      .map((p, i) => `[${label} ${i + 1}]\n${p}`)
+      .join('\n\n')
+    joined = wrapLongLines(joined)
+    if (joined.length > MAX_OFFICE_TEXT_CHARS) joined = `${joined.slice(0, MAX_OFFICE_TEXT_CHARS)}\n… (truncated)`
+    text = joined.trim() ? joined : null
+  } catch {
+    text = null
+  }
+  officeCache.set(o.abs, { mtimeMs: o.mtimeMs, size: o.size, text })
+  if (officeCache.size > 60) officeCache.delete(officeCache.keys().next().value!)
+  return text
 }
 
 // ---------- cached index per folder ----------
@@ -187,20 +288,37 @@ export function scanFolder(root: string): CodeScan {
 interface CachedIndex {
   scan: CodeScan
   index: Bm25Index
+  /** extracted text per office rel — served by fileContent for previews */
+  officeTexts: Map<string, string>
   builtAt: number
 }
 
 const CACHE_TTL_MS = 15_000
 const cache = new Map<string, CachedIndex>()
 
-function getIndex(root: string): CachedIndex {
+async function getIndex(root: string): Promise<CachedIndex> {
   const hit = cache.get(root)
   if (hit && Date.now() - hit.builtAt < CACHE_TTL_MS) return hit
   const scan = scanFolder(root)
+  // merge office documents: their EXTRACTED text becomes the file's content —
+  // bytes/lines/chunks/preview all agree on the same representation
+  const officeTexts = new Map<string, string>()
+  for (const o of scan.officePending) {
+    if (scan.files.length >= MAX_FILES || scan.totalBytes >= MAX_TOTAL_BYTES) {
+      scan.truncated = true
+      break
+    }
+    const text = await officeText(o)
+    if (!text) continue
+    officeTexts.set(o.rel, text)
+    scan.files.push({ rel: o.rel, bytes: text.length, lines: text.split('\n').length })
+    scan.totalBytes += text.length
+    scan.chunks.push(...chunkLines(o.rel, text))
+  }
   const index = new Bm25Index()
   // one synthetic doc, chunkIdx = position in scan.chunks — hits map straight back
   scan.chunks.forEach((c, i) => index.add('code', i, `${c.rel}\n${c.text}`))
-  const built = { scan, index, builtAt: Date.now() }
+  const built = { scan, index, officeTexts, builtAt: Date.now() }
   cache.set(root, built)
   // the cache holds full file contents — never let dead folders accumulate
   if (cache.size > 4) {
@@ -210,9 +328,60 @@ function getIndex(root: string): CachedIndex {
   return built
 }
 
+/**
+ * Drop a folder's cached scan — called after the edit pipeline writes files so
+ * the very next question (or tree refresh) sees the new content, not a 15 s
+ * stale snapshot.
+ */
+export function invalidateFolder(root: string): void {
+  cache.delete(root)
+}
+
+/** Flat file list for the project explorer — exactly what the scan (and thus the model) can see. */
+export async function listFiles(root: string): Promise<{ files: CodeFile[]; truncated: boolean }> {
+  const { scan } = await getIndex(root)
+  return { files: scan.files, truncated: scan.truncated }
+}
+
+/**
+ * Content of one scanned file for the read-only preview. Whitelist, not path
+ * math: only rels present in the current scan are served — the scan already
+ * excluded symlinks, binaries and everything outside the root. Office
+ * documents return their extracted text: exactly what the model sees.
+ */
+export async function fileContent(root: string, rel: string): Promise<string | null> {
+  const { scan, officeTexts } = await getIndex(root)
+  const office = officeTexts.get(rel)
+  if (office !== undefined) return office
+  if (!scan.files.some((f) => f.rel === rel)) return null
+  try {
+    const stat = fs.statSync(path.join(root, rel))
+    if (!stat.isFile() || stat.size > MAX_FILE_BYTES) return null
+    return fs.readFileSync(path.join(root, rel), 'utf8')
+  } catch {
+    return null
+  }
+}
+
+/** The subset of `rels` that still exists in the current scan (files get renamed outside the app). */
+export async function filterExisting(root: string, rels: string[]): Promise<string[]> {
+  const { scan } = await getIndex(root)
+  const known = new Set(scan.files.map((f) => f.rel))
+  return rels.filter((r) => known.has(r))
+}
+
+/** Every chunk of the given files, in scan order — the inline path for a small selection. */
+export async function chunksForFiles(root: string, rels: string[]): Promise<CodeChunk[]> {
+  const { scan } = await getIndex(root)
+  const wanted = new Set(rels)
+  return scan.chunks.filter((c) => wanted.has(c.rel))
+}
+
 /** Overview stats for the folder chip / hero. */
-export function folderSummary(root: string): { files: number; lines: number; bytes: number; truncated: boolean } {
-  const { scan } = getIndex(root)
+export async function folderSummary(
+  root: string,
+): Promise<{ files: number; lines: number; bytes: number; truncated: boolean }> {
+  const { scan } = await getIndex(root)
   return {
     files: scan.files.length,
     lines: scan.files.reduce((n, f) => n + f.lines, 0),
@@ -222,22 +391,25 @@ export function folderSummary(root: string): { files: number; lines: number; byt
 }
 
 /** Compact file tree for prompt grounding — capped, largest dirs first. */
-export function fileTree(root: string, maxEntries = 80): string {
-  const { scan } = getIndex(root)
+export async function fileTree(root: string, maxEntries = 80): Promise<string> {
+  const { scan } = await getIndex(root)
   const rels = scan.files.map((f) => f.rel)
   const shown = rels.slice(0, maxEntries)
   const rest = rels.length - shown.length
   return shown.join('\n') + (rest > 0 ? `\n… and ${rest} more files` : '')
 }
 
-/** Top matching code chunks for a question. */
-export function searchCode(root: string, query: string, topK: number): CodeChunk[] {
-  const { scan, index } = getIndex(root)
+/** Top matching code chunks for a question, optionally restricted to selected files. */
+export async function searchCode(root: string, query: string, topK: number, onlyRels?: Set<string>): Promise<CodeChunk[]> {
+  const { scan, index } = await getIndex(root)
   const out: CodeChunk[] = []
   const seen = new Set<number>()
-  for (const hit of index.search(query, topK * 2)) {
+  // a rel filter thins the result stream, so cast a proportionally wider net
+  const fetchK = onlyRels ? topK * 8 : topK * 2
+  for (const hit of index.search(query, fetchK)) {
     const i = hit.chunkIdx
     if (seen.has(i) || !scan.chunks[i]) continue
+    if (onlyRels && !onlyRels.has(scan.chunks[i].rel)) continue
     seen.add(i)
     out.push(scan.chunks[i])
     if (out.length >= topK) break
@@ -246,8 +418,12 @@ export function searchCode(root: string, query: string, topK: number): CodeChunk
 }
 
 /** Everything, for small projects that fit the prompt whole. */
-export function allChunksSmall(root: string, countTokens: (t: string) => number, maxTokens: number): CodeChunk[] | null {
-  const { scan } = getIndex(root)
+export async function allChunksSmall(
+  root: string,
+  countTokens: (t: string) => number,
+  maxTokens: number,
+): Promise<CodeChunk[] | null> {
+  const { scan } = await getIndex(root)
   let total = 0
   for (const c of scan.chunks) {
     total += countTokens(c.text)

@@ -50,12 +50,12 @@ Your model choice is saved per installation; the default only applies until you 
 
 ## Sections: Documents, Chat, Code, Images
 
-The app opens on a start screen with four sections (switchable anytime from the header):
+The app opens on a start screen with four sections (order: Chat → Documents → Code → Images, switchable anytime from the header). The whole UI is bilingual (German/English, EN/DE switch next to the theme toggle); a Tips & Tricks panel in the header documents shortcuts and workflows.
 
-- **Documents** — the core experience: upload files, ask, verify citations.
 - **Chat** — free conversation with the model; documents are never searched here.
-- **Code** *(Mac only)* — point a chat at a local project folder: the folder is scanned per question (ignoring `node_modules`, `.git`, build output, binaries; caps 2,000 files / 24 MB), chunked by lines and searched with the identifier-aware BM25 index; answers cite `file` + line ranges with a verifiable Sources panel. Small projects go to the model whole. Code models live in `models/coding/` (never bundled, never in the chat dropdown): `qwen2.5-coder-14b.gguf` (default) and `qwen3-coder-30b.gguf` — imported from Ollama blobs via APFS clone into the user models folder. Code chats are regular chats with `section: 'code'` + `codeFolder`, so folders/search/export all work; the engine's one-model rule swaps chat↔code models automatically.
-- **Images** *(Mac only)* — offline text-to-image generation. Uses a locally installed [Ollama](https://ollama.com) as the image engine (`ollama pull x/z-image-turbo` and/or `x/flux2-klein:4b`); the section detects it on `127.0.0.1` and hides behind a setup explainer otherwise. The app enforces a strict one-model rule: the chat model is freed before a generation, the image model right after it (`keep_alive: 0`) — the two never sit in memory together. Images land in `data/images/<month>/` with a manifest and the prompt embedded in the PNG; the Dashboard tracks count, timing and disk usage.
+- **Documents** — the core experience: upload files (PDF, DOCX, XLSX, PPTX, TXT, MD, CSV, JSON, LOG), ask, verify citations.
+- **Code** — point a chat at a local project folder: a project explorer panel shows every scanned file (tree, search, per-file selection, searchable/resizable preview); the folder is re-read per question (ignoring `node_modules`, `.git`, build output, binaries; caps 2,000 files / 24 MB), chunked by lines and searched with the identifier-aware BM25 index; office documents inside the folder (xlsx/pptx/docx/pdf) are parsed and indexed too. Answers cite `file` + line ranges with a verifiable Sources panel; the model can propose **edit blocks** that apply only after preview/confirmation, with automatic backups and revert. Documents can also be attached directly to a code chat. Code models live in `models/coding/` (kept out of the chat dropdown) — note: the packaging filter bundles every `.gguf` under `models/`, **including** `models/coding/`, so remove them before building if a slim installer is wanted.
+- **Images** — offline text-to-image generation via the **bundled stable-diffusion.cpp** (`vendor/sdcpp`, shipped as `resources/sdcpp`; no Ollama, no external service). Model files live in `models/images/` (z-image-turbo and/or flux2-klein sets). Strict one-model rule: the chat model is freed before a generation; the image model lives only inside the short-lived `sd-cli` process. Images land in `data/images/<month>/` with a manifest and the prompt embedded in the PNG; the Dashboard tracks count, timing and disk usage.
 
 ## Branding
 
@@ -73,7 +73,11 @@ One honest limitation: broad requests like "summarize the entire document" also 
 
 ## Supported files
 
-PDF, DOCX, TXT, MD/Markdown, CSV, JSON, LOG — up to 30 MB each, and up to 10 documents per chat (select several at once, or drop them together into the window). Scanned PDFs without a text layer are not supported (no OCR by design).
+PDF, DOCX, XLSX, PPTX, TXT, MD/Markdown, CSV, JSON, LOG — up to 30 MB each, and up to 10 documents per chat (select several at once, or drop them together into the window). Excel sheets become tables (capped at 500 rows × 40 columns per sheet, with an explicit truncation note); PowerPoint decks are cited by slide number. Scanned PDFs without a text layer are not supported (no OCR by design).
+
+## Portable use (external drive / another Mac)
+
+The app bundle is fully self-contained (models + engines included) — see the in-app Help article "Moving to another Mac". Short version: use an **APFS-formatted** drive for a direct `.app` copy (exFAT/FAT32 break the bundle — ship the DMG there instead), Apple Silicon + macOS 12+ required, first launch on a new Mac takes minutes (one-time scan). A folder named `BuettiMind-Data` next to the `.app` makes chats, settings, images and extra models live there and travel with the drive.
 
 ## How it works
 

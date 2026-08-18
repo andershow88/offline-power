@@ -1,6 +1,7 @@
 import { type ButtonHTMLAttributes, type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import { Loader2 } from 'lucide-react'
 import { cx } from '../lib/util'
+import { t } from '../lib/i18n'
 
 // ---------- Button ----------
 
@@ -99,9 +100,11 @@ interface DropdownProps {
   children: (close: () => void) => ReactNode
   align?: 'left' | 'right'
   onOpen?: () => void
+  /** replaces the default size/scroll classes — for panels that manage their own layout */
+  panelClassName?: string
 }
 
-export function Dropdown({ trigger, children, align = 'right', onOpen }: DropdownProps) {
+export function Dropdown({ trigger, children, align = 'right', onOpen, panelClassName }: DropdownProps) {
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
 
@@ -138,7 +141,8 @@ export function Dropdown({ trigger, children, align = 'right', onOpen }: Dropdow
       {open && (
         <div
           className={cx(
-            'absolute z-30 mt-1 max-h-72 min-w-44 overflow-y-auto rounded-xl border border-border bg-background p-1 shadow-lg',
+            'absolute z-30 mt-1 rounded-xl border border-border bg-background p-1 shadow-lg',
+            panelClassName ?? 'max-h-72 min-w-44 overflow-y-auto',
             align === 'right' ? 'right-0' : 'left-0',
           )}
         >
@@ -152,16 +156,19 @@ export function Dropdown({ trigger, children, align = 'right', onOpen }: Dropdow
 export function MenuItem({
   icon,
   danger,
+  disabled,
   children,
   onClick,
 }: {
   icon?: ReactNode
   danger?: boolean
+  disabled?: boolean
   children: ReactNode
   onClick: () => void
 }) {
   return (
     <button
+      disabled={disabled}
       onClick={(e) => {
         e.stopPropagation()
         onClick()
@@ -169,6 +176,7 @@ export function MenuItem({
       className={cx(
         'flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] hover:bg-accent',
         danger && 'text-danger',
+        disabled && 'pointer-events-none opacity-40',
       )}
     >
       {icon}
@@ -247,10 +255,10 @@ export function ConfirmDialog({ opts, onResolve }: { opts: ConfirmOptions; onRes
         )}
         <div className="mt-4 flex justify-end gap-2">
           <Button variant="outline" size="sm" onClick={() => onResolve(false)}>
-            Cancel
+            {t('common.cancel')}
           </Button>
           <Button variant={opts.danger ? 'danger' : 'default'} size="sm" onClick={() => onResolve(true)} autoFocus>
-            {opts.confirmLabel ?? 'Confirm'}
+            {opts.confirmLabel ?? t('common.confirm')}
           </Button>
         </div>
       </div>

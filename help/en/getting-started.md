@@ -6,9 +6,20 @@ category: Get started
 
 This app lets you ask questions about your own documents — **fully offline**. Everything happens on this computer. Nothing is ever sent anywhere, no account is needed, and no internet connection is required.
 
+## The four sections
+
+The app opens on a start screen with four sections — switch anytime from the top of the window:
+
+- **Chat** — free conversation with the model, no documents involved.
+- **Documents** — upload files and ask questions with page-level citations.
+- **Code** — point at a local project folder: analyze code, ask questions, let the model change files (with preview and undo).
+- **Images** — generate images from a text prompt.
+
+The **top-left corner of the start screen** has the light/dark switch and the EN/DE language switch; both also live in the sidebar footer.
+
 ## How to use it
 
-**Drop files anywhere in the window.** The app accepts **PDF, DOCX, TXT, MD, CSV, JSON, and LOG** files. You can add up to **10 files per chat**, and each file can be up to **30 MB**.
+**Drop files anywhere in the window.** The app accepts **PDF, DOCX, XLSX, PPTX, TXT, MD, CSV, JSON, and LOG** files. You can add up to **10 files per chat**, and each file can be up to **30 MB**. Excel sheets arrive as tables (very large sheets are truncated at 500 rows per sheet); PowerPoint decks are cited by slide number.
 
 **Ask questions in your own words.** There is no special syntax to learn. Type a question the way you would ask a colleague — for example, "What is the warranty period?" or "Which steps are required before installation?"
 

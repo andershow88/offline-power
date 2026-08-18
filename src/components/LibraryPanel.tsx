@@ -1,6 +1,8 @@
 import { type ReactNode, useCallback, useEffect, useState } from 'react'
 import { X } from 'lucide-react'
 import { errMsg } from '../lib/util'
+import { apiFetch } from '../lib/api'
+import { t } from '../lib/i18n'
 import { Button, Spinner } from './ui'
 
 interface LibraryDoc {
@@ -16,7 +18,7 @@ interface LibraryDoc {
 
 /** The slice of GET /api/stats this panel reads. */
 interface LibraryStats {
-  library: { docs: LibraryDoc[]; pendingEmbeds: number }
+  library: { docs: LibraryDoc[]; pendingEmbeds: number; failedEmbeds?: number }
   orphans: { count: number; bytes: number }
 }
 
@@ -46,8 +48,8 @@ export function LibraryPanel({ open, onClose }: { open: boolean; onClose: () => 
 
   const loadStats = useCallback(async () => {
     try {
-      const r = await fetch('/api/stats')
-      if (!r.ok) throw new Error(`Request failed (${r.status})`)
+      const r = await apiFetch('/api/stats')
+      if (!r.ok) throw new Error(t('common.requestFailed', { status: r.status }))
       setStats((await r.json()) as LibraryStats)
       setError(null)
     } catch (e) {
@@ -84,8 +86,8 @@ export function LibraryPanel({ open, onClose }: { open: boolean; onClose: () => 
     setCleanupError(null)
     setFreed(null)
     try {
-      const r = await fetch('/api/maintenance/orphans')
-      if (!r.ok) throw new Error(`Request failed (${r.status})`)
+      const r = await apiFetch('/api/maintenance/orphans')
+      if (!r.ok) throw new Error(t('common.requestFailed', { status: r.status }))
       const { orphans } = (await r.json()) as { orphans: LibraryDoc[] }
       if (orphans.length === 0) {
         // the stats were stale — nothing left to remove
@@ -105,12 +107,12 @@ export function LibraryPanel({ open, onClose }: { open: boolean; onClose: () => 
     setDeleting(true)
     setCleanupError(null)
     try {
-      const r = await fetch('/api/maintenance/cleanup', {
+      const r = await apiFetch('/api/maintenance/cleanup', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ docIds: docs.map((d) => d.docId) }),
       })
-      if (!r.ok) throw new Error(`Request failed (${r.status})`)
+      if (!r.ok) throw new Error(t('common.requestFailed', { status: r.status }))
       const { freedBytes } = (await r.json()) as { freedBytes: number }
       setFreed(freedBytes)
       setPreview(null)
@@ -119,6 +121,16 @@ export function LibraryPanel({ open, onClose }: { open: boolean; onClose: () => 
       setCleanupError(errMsg(e))
     } finally {
       setDeleting(false)
+    }
+  }
+
+  async function apiRetryEmbeds() {
+    try {
+      const { api } = await import('../lib/api')
+      await api.retryEmbeds()
+      void loadStats()
+    } catch (e) {
+      setCleanupError(errMsg(e))
     }
   }
 
@@ -133,9 +145,9 @@ export function LibraryPanel({ open, onClose }: { open: boolean; onClose: () => 
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex shrink-0 items-center justify-between border-b border-border px-5 py-3">
-          <h2 className="text-base font-semibold">Library</h2>
+          <h2 className="text-base font-semibold">{t('library.title')}</h2>
           <button
-            title="Close"
+            title={t('common.close')}
             onClick={onClose}
             className="grid h-7 w-7 cursor-pointer place-items-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
           >
@@ -151,25 +163,25 @@ export function LibraryPanel({ open, onClose }: { open: boolean; onClose: () => 
           )}
           {!stats && !error && (
             <div className="flex items-center justify-center gap-2 py-10 text-sm text-muted-foreground">
-              <Spinner className="size-4" /> Loading…
+              <Spinner className="size-4" /> {t('common.loading')}
             </div>
           )}
 
           {stats && (
             <>
-              <Section title="Documents">
+              <Section title={t('library.documents')}>
                 {docs.length === 0 ? (
-                  <p className="text-sm text-muted-foreground">No documents in the library yet.</p>
+                  <p className="text-sm text-muted-foreground">{t('library.empty')}</p>
                 ) : (
                   <div className="overflow-x-auto rounded-xl border border-border">
                     <table className="w-full text-[13px]">
                       <thead>
                         <tr className="border-b border-border text-left text-xs text-muted-foreground">
-                          <th className="px-3 py-2 font-medium">Document</th>
-                          <th className="px-3 py-2 text-right font-medium">Pages</th>
-                          <th className="px-3 py-2 text-right font-medium">Chunks</th>
-                          <th className="px-3 py-2 text-right font-medium">Size</th>
-                          <th className="px-3 py-2 font-medium">Status</th>
+                          <th className="px-3 py-2 font-medium">{t('library.document')}</th>
+                          <th className="px-3 py-2 text-right font-medium">{t('library.pages')}</th>
+                          <th className="px-3 py-2 text-right font-medium">{t('library.chunks')}</th>
+                          <th className="px-3 py-2 text-right font-medium">{t('library.size')}</th>
+                          <th className="px-3 py-2 font-medium">{t('library.status')}</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -181,12 +193,12 @@ export function LibraryPanel({ open, onClose }: { open: boolean; onClose: () => 
                             <td className="px-3 py-1.5 text-right">{d.pageCount}</td>
                             <td className="px-3 py-1.5 text-right">{d.chunkCount}</td>
                             <td className="px-3 py-1.5 text-right">{(d.bytes / MB).toFixed(1)} MB</td>
-                            <td className="px-3 py-1.5 text-muted-foreground">{d.embedded ? 'indexed' : 'indexing…'}</td>
+                            <td className="px-3 py-1.5 text-muted-foreground">{d.embedded ? t('library.indexed') : t('library.indexingNow')}</td>
                           </tr>
                         ))}
                         <tr className="font-medium">
                           <td className="px-3 py-1.5">
-                            {docs.length} {docs.length === 1 ? 'document' : 'documents'}
+                            {docs.length} {docs.length === 1 ? t('library.docOne') : t('library.docMany')}
                           </td>
                           <td className="px-3 py-1.5 text-right">{docs.reduce((a, d) => a + d.pageCount, 0)}</td>
                           <td className="px-3 py-1.5 text-right">{docs.reduce((a, d) => a + d.chunkCount, 0)}</td>
@@ -201,24 +213,39 @@ export function LibraryPanel({ open, onClose }: { open: boolean; onClose: () => 
                 )}
                 {stats.library.pendingEmbeds > 0 && (
                   <p className="mt-1.5 text-xs text-amber-600 dark:text-amber-400">
-                    {stats.library.pendingEmbeds}{' '}
-                    {stats.library.pendingEmbeds === 1 ? 'document is' : 'documents are'} still being indexed for
-                    search.
+                    {stats.library.pendingEmbeds === 1
+                      ? t('library.stillIndexingOne')
+                      : t('library.stillIndexingMany', { n: stats.library.pendingEmbeds })}
                   </p>
+                )}
+                {(stats.library.failedEmbeds ?? 0) > 0 && (
+                  <div className="mt-1.5 flex items-center justify-between gap-3">
+                    <p className="min-w-0 text-xs text-danger">
+                      {stats.library.failedEmbeds === 1
+                        ? t('library.embedFailedOne')
+                        : t('library.embedFailedMany', { n: stats.library.failedEmbeds ?? 0 })}
+                    </p>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        void apiRetryEmbeds()
+                      }}
+                    >
+                      {t('library.retryIndexing')}
+                    </Button>
+                  </div>
                 )}
               </Section>
 
-              <Section title="Cleanup">
+              <Section title={t('library.cleanup')}>
                 {freed !== null && (
-                  <p className="mb-2 text-sm text-emerald-600 dark:text-emerald-400">Freed {fmtBytes(freed)}</p>
+                  <p className="mb-2 text-sm text-emerald-600 dark:text-emerald-400">{t('library.freed', { size: fmtBytes(freed) })}</p>
                 )}
                 {cleanupError && <p className="mb-2 text-sm text-danger">{cleanupError}</p>}
                 {preview ? (
                   <div className="rounded-xl border border-border bg-muted/40 p-3">
-                    <p className="text-sm leading-relaxed text-muted-foreground">
-                      These leftover document files from deleted chats will be permanently removed. Chats are never
-                      touched.
-                    </p>
+                    <p className="text-sm leading-relaxed text-muted-foreground">{t('library.cleanupExplain')}</p>
                     <div className="mt-2 space-y-1">
                       {preview.map((d) => (
                         <div key={d.docId} className="flex items-baseline justify-between gap-3 text-[13px]">
@@ -230,12 +257,12 @@ export function LibraryPanel({ open, onClose }: { open: boolean; onClose: () => 
                       ))}
                     </div>
                     <div className="mt-2 flex items-baseline justify-between border-t border-border pt-2 text-[13px] font-medium">
-                      <span>Total</span>
+                      <span>{t('library.total')}</span>
                       <span>{fmtBytes(preview.reduce((a, d) => a + d.bytes, 0))}</span>
                     </div>
                     <div className="mt-3 flex justify-end gap-2">
                       <Button variant="outline" size="sm" onClick={() => setPreview(null)} disabled={deleting}>
-                        Cancel
+                        {t('common.cancel')}
                       </Button>
                       <Button
                         variant="danger"
@@ -243,21 +270,22 @@ export function LibraryPanel({ open, onClose }: { open: boolean; onClose: () => 
                         onClick={() => void confirmCleanup(preview)}
                         disabled={deleting}
                       >
-                        {deleting && <Spinner className="size-3.5" />} Delete {preview.length}{' '}
-                        {preview.length === 1 ? 'item' : 'items'}
+                        {deleting && <Spinner className="size-3.5" />}{' '}
+                        {t('library.deleteN', { n: preview.length, items: preview.length === 1 ? t('library.item') : t('library.items') })}
                       </Button>
                     </div>
                   </div>
                 ) : stats.orphans.count === 0 ? (
-                  <p className="text-sm text-muted-foreground">Nothing to clean up 🟢</p>
+                  <p className="text-sm text-muted-foreground">{t('library.nothingToClean')}</p>
                 ) : (
                   <div className="flex items-center justify-between gap-3">
                     <span className="text-sm">
-                      {stats.orphans.count} leftover {stats.orphans.count === 1 ? 'file' : 'files'} ·{' '}
-                      {fmtBytes(stats.orphans.bytes)}
+                      {stats.orphans.count === 1
+                        ? t('library.leftoverOne', { size: fmtBytes(stats.orphans.bytes) })
+                        : t('library.leftoverMany', { n: stats.orphans.count, size: fmtBytes(stats.orphans.bytes) })}
                     </span>
                     <Button variant="outline" size="sm" onClick={() => void startCleanup()} disabled={previewLoading}>
-                      {previewLoading && <Spinner className="size-3.5" />} Clean up…
+                      {previewLoading && <Spinner className="size-3.5" />} {t('library.cleanUp')}
                     </Button>
                   </div>
                 )}

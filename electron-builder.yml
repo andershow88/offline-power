@@ -15,12 +15,18 @@ files:
 asarUnpack:
   - "**/node_modules/node-llama-cpp/**"
   - "**/node_modules/@node-llama-cpp/**"
-# Ships every .gguf under models/ INCLUDING models/embeddings/ (semantic search).
+# Ships every .gguf under models/ INCLUDING models/embeddings/ (semantic search)
+# and models/images/ (sd.cpp image generation).
 extraResources:
   - from: models
     to: models
     filter:
       - "**/*.gguf"
+      - "**/*.safetensors" # flux2 VAE
+      - "**/*.sft"
+  # stable-diffusion.cpp binaries per platform — outside the asar so they can run
+  - from: vendor/sdcpp
+    to: sdcpp
 npmRebuild: false
 mac:
   target:

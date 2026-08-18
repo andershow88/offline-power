@@ -10,6 +10,8 @@ models/
 # Ausgelieferte Windows-Version & lokale Experimente (riesige Binärdateien)
 windows/
 TEST_OFF/
+# stable-diffusion.cpp Binaries (Download-Quelle: siehe help/creating-images.md)
+vendor/sdcpp/
 *.gguf
 *.zip
 *.dmg

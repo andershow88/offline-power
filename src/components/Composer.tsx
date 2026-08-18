@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react'
 import { ArrowUp, Paperclip, Square } from 'lucide-react'
 import { SUPPORTED_EXTENSIONS, SUPPORTED_FORMATS_LABEL } from '../../shared/types'
 import { Spinner } from './ui'
+import { t } from '../lib/i18n'
 
 interface ComposerProps {
   value: string
@@ -64,12 +65,12 @@ export function Composer({
             }}
             placeholder={
               codeMode
-                ? 'Ask about the code, or describe what to build…'
+                ? t('composer.placeholderCode')
                 : !canAttach
-                  ? 'Ask anything…'
+                  ? t('composer.placeholderChat')
                   : hasDoc
-                    ? 'Ask about the document…'
-                    : 'Upload a document or just ask something…'
+                    ? t('composer.placeholderDoc')
+                    : t('composer.placeholderUpload')
             }
             className="max-h-56 w-full resize-none bg-transparent px-4 pb-1 pt-3.5 text-[15px] outline-none placeholder:text-muted-foreground"
           />
@@ -77,7 +78,7 @@ export function Composer({
             <div className="flex items-center gap-2">
               {canAttach && (
                 <button
-                  title={`Attach documents (${SUPPORTED_FORMATS_LABEL}) — several at once is fine`}
+                  title={t('composer.attach', { formats: SUPPORTED_FORMATS_LABEL })}
                   onClick={() => fileRef.current?.click()}
                   disabled={busy}
                   className="grid h-8 w-8 cursor-pointer place-items-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
@@ -89,8 +90,8 @@ export function Composer({
                 <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
                   <Spinner className="size-3.5" />
                   {progress.total > 1
-                    ? `Reading document ${Math.min(progress.done + 1, progress.total)} of ${progress.total}…`
-                    : 'Reading document…'}
+                    ? t('composer.readingMany', { i: Math.min(progress.done + 1, progress.total), total: progress.total })
+                    : t('composer.readingOne')}
                 </span>
               )}
               <input
@@ -108,7 +109,7 @@ export function Composer({
             </div>
             {streaming ? (
               <button
-                title="Stop generating"
+                title={t('composer.stop')}
                 onClick={onStop}
                 className="grid h-8 w-8 cursor-pointer place-items-center rounded-full bg-primary text-primary-foreground transition-opacity hover:opacity-85"
               >
@@ -116,7 +117,7 @@ export function Composer({
               </button>
             ) : (
               <button
-                title="Send"
+                title={t('common.send')}
                 onClick={onSend}
                 disabled={!canSend}
                 className="grid h-8 w-8 cursor-pointer place-items-center rounded-full bg-primary text-primary-foreground transition-opacity hover:opacity-85 disabled:opacity-30"
@@ -127,7 +128,7 @@ export function Composer({
           </div>
         </div>
         <p className="mt-2 text-center text-[11px] text-muted-foreground">
-          Runs 100% locally — no data leaves this computer.
+          {t('composer.localNote')}
         </p>
       </div>
     </div>

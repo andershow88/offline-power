@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Send, X } from 'lucide-react'
 import { cx, errMsg, isAbortError } from '../lib/util'
+import { apiFetch } from '../lib/api'
+import { getLang, t } from '../lib/i18n'
 import { Button, Spinner } from './ui'
 import { Markdown } from './Markdown'
 
@@ -28,6 +30,7 @@ export function HelpCenter({
   onClose: () => void
   initialArticle?: string | null
 }) {
+  const lang = getLang()
   const [query, setQuery] = useState('')
   const [articles, setArticles] = useState<HelpArticleMeta[]>([])
   const [listError, setListError] = useState<string | null>(null)
@@ -99,7 +102,7 @@ export function HelpCenter({
     const q = query.trim()
     const t = setTimeout(
       () => {
-        fetch(q ? `/api/help?q=${encodeURIComponent(q)}` : '/api/help')
+        apiFetch(q ? `/api/help?q=${encodeURIComponent(q)}` : '/api/help')
           .then(async (r) => {
             if (!r.ok) throw new Error(`Request failed (${r.status})`)
             return (await r.json()) as { articles: HelpArticleMeta[] }
@@ -113,14 +116,14 @@ export function HelpCenter({
       q ? 250 : 0,
     )
     return () => clearTimeout(t)
-  }, [open, query])
+  }, [open, query, lang])
 
   useEffect(() => {
     if (!open || !selectedId) return
     let cancelled = false
     setArticleLoading(true)
     setArticleError(null)
-    fetch(`/api/help/${selectedId}`)
+    apiFetch(`/api/help/${selectedId}`)
       .then(async (r) => {
         if (!r.ok) throw new Error(`Request failed (${r.status})`)
         return (await r.json()) as { article: HelpArticle }
@@ -137,7 +140,7 @@ export function HelpCenter({
     return () => {
       cancelled = true
     }
-  }, [open, selectedId])
+  }, [open, selectedId, lang])
 
   const groups = useMemo(() => {
     const g: { category: string; items: HelpArticleMeta[] }[] = []
@@ -176,7 +179,7 @@ export function HelpCenter({
     const ac = new AbortController()
     askAbort.current = ac
     try {
-      const r = await fetch('/api/help/ask', {
+      const r = await apiFetch('/api/help/ask', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ question: q }),
@@ -226,9 +229,9 @@ export function HelpCenter({
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex shrink-0 items-center justify-between border-b border-border px-5 py-3">
-          <h2 className="text-base font-semibold">Help</h2>
+          <h2 className="text-base font-semibold">{t('helpc.title')}</h2>
           <button
-            title="Close"
+            title={t('common.close')}
             onClick={onClose}
             className="grid h-7 w-7 cursor-pointer place-items-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
           >
@@ -242,7 +245,7 @@ export function HelpCenter({
               <input
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search help…"
+                placeholder={t('helpc.search')}
                 className="w-full rounded-lg border border-border bg-background px-2.5 py-1.5 text-sm outline-none placeholder:text-muted-foreground focus:border-ring"
               />
             </div>
@@ -268,12 +271,12 @@ export function HelpCenter({
                 </div>
               ))}
               {!listError && groups.length === 0 && (
-                <p className="px-1 text-xs text-muted-foreground">No articles found.</p>
+                <p className="px-1 text-xs text-muted-foreground">{t('helpc.noArticles')}</p>
               )}
             </div>
             <div className="shrink-0 border-t border-border p-3">
               <div className="mb-1.5 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
-                Ask about the app
+                {t('helpc.askApp')}
               </div>
               <div className="flex items-center gap-1.5">
                 <input
@@ -282,10 +285,10 @@ export function HelpCenter({
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') void ask()
                   }}
-                  placeholder="How do I…?"
+                  placeholder={t('helpc.askPlaceholder')}
                   className="min-w-0 flex-1 rounded-lg border border-border bg-background px-2.5 py-1.5 text-[13px] outline-none placeholder:text-muted-foreground focus:border-ring"
                 />
-                <Button size="sm" title="Send" onClick={() => void ask()} disabled={asking || !askQ.trim()}>
+                <Button size="sm" title={t('common.send')} onClick={() => void ask()} disabled={asking || !askQ.trim()}>
                   {asking ? <Spinner className="size-3.5" /> : <Send className="size-3.5" />}
                 </Button>
               </div>
@@ -303,20 +306,20 @@ export function HelpCenter({
                 )}
                 {asking ? (
                   <div className="mt-4 flex items-center gap-3">
-                    <span className="cursor-blink text-xs text-muted-foreground">Generating answer…</span>
+                    <span className="cursor-blink text-xs text-muted-foreground">{t('helpc.generating')}</span>
                     <Button variant="outline" size="sm" onClick={() => askAbort.current?.abort()}>
-                      Cancel
+                      {t('common.cancel')}
                     </Button>
                   </div>
                 ) : askError ? (
-                  <p className="mt-4 text-sm text-danger">The answer could not be generated — {askError}</p>
+                  <p className="mt-4 text-sm text-danger">{t('helpc.answerFailed', { msg: askError })}</p>
                 ) : askStopped ? (
-                  <p className="mt-4 text-xs italic text-muted-foreground">Stopped.</p>
+                  <p className="mt-4 text-xs italic text-muted-foreground">{t('helpc.stopped')}</p>
                 ) : null}
               </div>
             ) : articleLoading ? (
               <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                <Spinner className="size-4" /> Loading…
+                <Spinner className="size-4" /> {t('common.loading')}
               </div>
             ) : articleError ? (
               <p className="text-sm text-danger">{articleError}</p>
@@ -329,11 +332,8 @@ export function HelpCenter({
               </>
             ) : (
               <>
-                <h2 className="text-lg font-semibold">Welcome</h2>
-                <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
-                  Everything about the app in one place. Pick an article on the left, search for a topic, or ask a
-                  question in your own words below the article list.
-                </p>
+                <h2 className="text-lg font-semibold">{t('helpc.welcome')}</h2>
+                <p className="mt-2 text-sm leading-relaxed text-muted-foreground">{t('helpc.welcomeIntro')}</p>
                 {groups.length > 0 && (
                   <div className="mt-4 space-y-1.5">
                     {groups.map((g) => (
@@ -344,7 +344,7 @@ export function HelpCenter({
                       >
                         <span className="text-sm font-medium">{g.category}</span>
                         <span className="mt-0.5 block text-xs text-muted-foreground">
-                          {g.items.length} {g.items.length === 1 ? 'article' : 'articles'}
+                          {g.items.length === 1 ? t('helpc.articleOne') : t('helpc.articleMany', { n: g.items.length })}
                         </span>
                       </button>
                     ))}

@@ -12,6 +12,7 @@ import path from 'node:path'
 import type { ChatHistoryItem, Llama, LlamaChatSession, LlamaContext, LlamaModel } from 'node-llama-cpp'
 import { ROOT } from './store'
 import { isGenerating } from './imagegen'
+import { tr } from './i18n'
 
 // node-llama-cpp is ESM-only (with top-level await), so it must be loaded via a
 // dynamic import() — a static import would become require() in the CJS Electron
@@ -218,7 +219,7 @@ async function loadLocked(name: string): Promise<void> {
   // validate the requested model BEFORE disposing the working one
   const modelPath = resolveModelPath(name)
   if (!modelPath) {
-    throw new Error(`Model file "${name}" not found — put a .gguf file into the models folder.`)
+    throw new Error(tr(`Model file "${name}" not found — put a .gguf file into the models folder.`, `Die Modelldatei "${name}" wurde nicht gefunden — lege eine .gguf-Datei in den models-Ordner.`))
   }
   await disposeLoaded()
   const { getLlama } = await nlc()
@@ -260,19 +261,19 @@ export function ensureReady(name: string): Promise<void> {
   return withLock(async () => {
     // one-model rule, re-checked INSIDE the lock: a route-level gate passed
     // before an await can be stale by the time the lock is acquired
-    if (isGenerating()) throw new Error('An image is being generated — try again when it finishes.')
+    if (isGenerating()) throw new Error(tr('An image is being generated — try again when it finishes.', 'Gerade wird ein Bild erzeugt — versuch es danach erneut.'))
     if (state.busy) {
       if (state.loadedName === name) return
-      throw new Error('The model is busy answering — try again when it finishes.')
+      throw new Error(tr('The model is busy answering — try again when it finishes.', 'Das Modell beantwortet gerade eine Frage — versuch es danach erneut.'))
     }
     await loadLocked(name)
   })
 }
 
 export async function unloadAll(): Promise<void> {
-  if (state.busy) throw new Error('Cannot unload while the model is generating an answer.')
+  if (state.busy) throw new Error(tr('Cannot unload while the model is generating an answer.', 'Freigeben ist nicht möglich, während das Modell eine Antwort erzeugt.'))
   await withLock(async () => {
-    if (state.busy) throw new Error('Cannot unload while the model is generating an answer.')
+    if (state.busy) throw new Error(tr('Cannot unload while the model is generating an answer.', 'Freigeben ist nicht möglich, während das Modell eine Antwort erzeugt.'))
     await disposeLoaded()
   })
 }
@@ -368,7 +369,7 @@ export async function* chatStream(
   signal: AbortSignal,
   opts: ChatStreamOptions = {},
 ): AsyncGenerator<StreamEvent> {
-  if (state.busy) throw new Error('The model is already answering another question — try again in a moment.')
+  if (state.busy) throw new Error(tr('The model is already answering another question — try again in a moment.', 'Das Modell beantwortet bereits eine andere Frage — versuch es gleich erneut.'))
   state.busy = true
   try {
     const system = messages.find((m) => m.role === 'system')?.content ?? ''
@@ -383,7 +384,7 @@ export async function* chatStream(
       // the last line of defense for the one-model rule: without this, an ask
       // that passed its route gate before the image job reserved the slot would
       // silently RELOAD the chat model mid-generation (review finding)
-      if (isGenerating()) throw new Error('An image is being generated — try again when it finishes.')
+      if (isGenerating()) throw new Error(tr('An image is being generated — try again when it finishes.', 'Gerade wird ein Bild erzeugt — versuch es danach erneut.'))
       await loadLocked(modelName)
       if (!state.session) {
         const { LlamaChatSession } = await nlc()

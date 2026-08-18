@@ -4,7 +4,7 @@ import path from 'node:path'
 import express, { type NextFunction, type Request, type Response } from 'express'
 import { HttpError } from './errors'
 import { logicalPages, parseDocument } from './parse'
-import { MAX_DOCS_PER_CHAT, type Section, type Source } from '../shared/types'
+import { MAX_CODE_SELECTION, MAX_DOCS_PER_CHAT, type Section, type Source } from '../shared/types'
 import {
   type ChatMessage,
   chatStream,
@@ -18,7 +18,23 @@ import {
   unloadAll,
   warmup,
 } from './engine'
-import { allChunksSmall, browseFolders, fileTree, folderSummary, isValidFolder, searchCode } from './code'
+import {
+  type CodeChunk,
+  allChunksSmall,
+  browseFolders,
+  chunksForFiles,
+  fileContent,
+  fileTree,
+  filterExisting,
+  folderSummary,
+  invalidateFolder,
+  isValidFolder,
+  listFiles,
+  searchCode,
+} from './code'
+import { parseEditBlocks } from '../shared/edits'
+import { applyProposedEdits, removeChatBackups, revertBackup } from './edits'
+import { currentLang, runWithLang, tr, trLocale } from './i18n'
 import os from 'node:os'
 import {
   docInfo,
@@ -33,6 +49,10 @@ import {
   searchPassages,
   startEmbedding,
   sweepTempFiles,
+  type Passage,
+  failedEmbeds,
+  queryVector,
+  retryEmbeds,
 } from './library'
 import { engineMemory } from './engine'
 import { helpGet, helpList, helpPassages, helpSearch, initHelp } from './help'
@@ -73,6 +93,8 @@ import {
   save,
   settings,
   toPublicChat,
+  saveHealth,
+  sanitizeModelPrefs,
 } from './store'
 
 const MAX_UPLOAD = '30mb'
@@ -169,6 +191,39 @@ app.use((req, res, next) => {
   next()
 })
 
+// the client's UI language rides along as a header; every user-facing string
+// below picks its variant via tr() without threading a parameter around
+app.use((req, _res, next) => {
+  runWithLang(req.headers['x-lang'] === 'de' ? 'de' : 'en', next)
+})
+
+// CSRF hardening (review L-05): browsers attach Origin / Sec-Fetch-Site to
+// cross-site requests — reject mutations that carry a non-loopback origin.
+// Local tools (curl) send neither header and stay unaffected; the app's own
+// renderer is same-origin on 127.0.0.1 and passes.
+app.use((req, res, next) => {
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    if (req.headers['sec-fetch-site'] === 'cross-site') {
+      res.status(403).json({ error: 'Cross-site requests are not allowed' })
+      return
+    }
+    const origin = req.headers.origin
+    if (origin) {
+      let host = ''
+      try {
+        host = new URL(origin).hostname.toLowerCase()
+      } catch {
+        /* malformed origin — treated as foreign */
+      }
+      if (host !== '127.0.0.1' && host !== 'localhost' && host !== '::1' && host !== '[::1]') {
+        res.status(403).json({ error: 'Cross-site requests are not allowed' })
+        return
+      }
+    }
+  }
+  next()
+})
+
 app.use(express.json({ limit: '2mb' }))
 
 const wrap =
@@ -183,7 +238,7 @@ const wrap =
 
 function mustChat(id: string): StoredChat {
   const chat = findChat(id)
-  if (!chat) throw new HttpError(404, 'Chat not found')
+  if (!chat) throw new HttpError(404, tr('Chat not found', 'Chat nicht gefunden'))
   return chat
 }
 
@@ -208,7 +263,8 @@ function sanitizeFilename(raw: string): string {
 }
 
 function formatChars(chars: number): string {
-  return chars >= 1000 ? `${Math.round(chars / 1000)}k characters` : `${chars} characters`
+  const unit = tr('characters', 'Zeichen')
+  return chars >= 1000 ? `${Math.round(chars / 1000)}k ${unit}` : `${chars} ${unit}`
 }
 
 /** Strip reasoning blocks some models emit inline. */
@@ -256,6 +312,10 @@ interface BuiltPrompt {
   docNames: string[]
 }
 
+// filenames appear inside trusted prompt framing — strip the characters that
+// could fake passage labels or citations ("[", "]", '"') from that framing
+const promptName = (name: string) => name.replace(/["[\]]/g, '').slice(0, 120)
+
 /**
  * Assemble the prompt for the newest user question: static system prompt,
  * a bounded history slice, and — when documents are attached — either the
@@ -294,9 +354,9 @@ async function buildPrompt(chat: StoredChat, forceChat = false): Promise<BuiltPr
     forceChat,
   })
 
-  // filenames appear inside trusted prompt framing — strip the characters that
-  // could fake passage labels or citations ("[", "]", '"') from that framing
-  const promptName = (name: string) => name.replace(/["[\]]/g, '').slice(0, 120)
+  // identical content is stored once; citations must still show THIS chat's
+  // filename, not whichever name was uploaded first (review L-03)
+  const nameFor = new Map(docs.map((d) => [d.docId!, d.name]))
 
   if (decision.route === 'retrieve' && docs.length > 0 && question) {
     // a directly named document narrows BOTH paths to it (review H-02)
@@ -324,29 +384,35 @@ async function buildPrompt(chat: StoredChat, forceChat = false): Promise<BuiltPr
       const targetIds = targets.map((d) => d.docId!)
       let hits
       if (targets.length > 1 && isComparison(question)) {
-        // … and comparisons get a guaranteed quota from EVERY document instead
-        // of one file monopolizing the global top-8 (review H-02)
-        const perDoc = Math.max(2, Math.floor(TOP_K / targets.length))
+        // comparisons get fair coverage: per-document candidates are interleaved
+        // round-robin, so every document lands its best passage before any
+        // document gets a second one — the old append-then-slice dropped whole
+        // documents once five or more were attached (review M-09). The query is
+        // embedded ONCE and reused across all per-document searches (review P-01).
+        const qvec = await queryVector(question)
+        const perDoc = await Promise.all(targetIds.map((id) => searchPassages(question, [id], 2, qvec)))
         const seen = new Set<string>()
+        const keyOf = (h: Passage) => `${h.docId}:${h.page}:${h.text.slice(0, 40)}`
         hits = []
-        for (const id of targetIds) {
-          for (const h of await searchPassages(question, [id], perDoc)) {
-            const key = `${h.docId}:${h.page}:${h.text.slice(0, 40)}`
-            if (!seen.has(key)) {
-              seen.add(key)
-              hits.push(h)
-            }
+        for (let round = 0; round < 2 && hits.length < TOP_K; round++) {
+          for (const list of perDoc) {
+            if (hits.length >= TOP_K) break
+            const h = list[round]
+            if (!h) continue
+            const key = keyOf(h)
+            if (seen.has(key)) continue
+            seen.add(key)
+            hits.push(h)
           }
         }
-        for (const h of await searchPassages(question, targetIds, TOP_K)) {
-          const key = `${h.docId}:${h.page}:${h.text.slice(0, 40)}`
+        for (const h of await searchPassages(question, targetIds, TOP_K, qvec)) {
           if (hits.length >= TOP_K) break
+          const key = keyOf(h)
           if (!seen.has(key)) {
             seen.add(key)
             hits.push(h)
           }
         }
-        hits = hits.slice(0, TOP_K)
       } else {
         hits = await searchPassages(question, targetIds, TOP_K)
       }
@@ -358,11 +424,11 @@ async function buildPrompt(chat: StoredChat, forceChat = false): Promise<BuiltPr
           const label = info?.realPages ? 'p.' : 'part'
           const pageRef = h.pageEnd > h.page ? `${label} ${h.page}–${h.pageEnd}` : `${label} ${h.page}`
           const section = h.section ? ` — §${h.section}` : ''
-          return `[${i + 1}] "${promptName(h.doc)}"${section} — ${pageRef}:\n${h.text}`
+          return `[${i + 1}] "${promptName(nameFor.get(h.docId) ?? h.doc)}"${section} — ${pageRef}:\n${h.text}`
         })
         content = `Passages from the attached documents, found by searching for this question (the documents contain more than shown):\n\n${blocks.join('\n\n')}\n\nQuestion: ${question}`
         for (const h of hits) {
-          sources.push({ doc: h.doc, section: h.section, page: h.page, pageEnd: h.pageEnd, text: h.text })
+          sources.push({ doc: nameFor.get(h.docId) ?? h.doc, section: h.section, page: h.page, pageEnd: h.pageEnd, text: h.text })
         }
       }
     }
@@ -382,11 +448,47 @@ async function buildPrompt(chat: StoredChat, forceChat = false): Promise<BuiltPr
 const CODE_TOP_K = 10
 
 /**
+ * Code chats get the same stable prompt plus the edit-block contract. A
+ * separate constant, byte-stable across every code chat, so the KV prefix
+ * keeps matching within the section (same rule as SYSTEM_PROMPT).
+ */
+const SYSTEM_PROMPT_CODE = `${SYSTEM_PROMPT}
+
+Code editing rules:
+- When the user asks you to change, fix, or implement something in the project, propose the change as edit blocks so the app can preview and apply them:
+
+\`\`\`edit path/to/file.ts
+<<<<<<< SEARCH
+the exact existing lines to replace
+=======
+the new lines
+>>>>>>> REPLACE
+\`\`\`
+
+- One block per change; several blocks (also for the same file) are fine.
+- The SEARCH section must copy the existing lines EXACTLY as shown to you and must be unique within its file — include just enough surrounding lines to make it unambiguous.
+- For a brand-new file use:
+
+\`\`\`create path/to/new-file.ts
+the complete file content
+\`\`\`
+
+- Only use file paths that appear in the project content shown to you. Briefly explain the change outside the blocks.
+- When the user only asks a question, answer normally without edit blocks.`
+
+/** Token budget for documents ATTACHED to a code chat — the code keeps the larger share. */
+const CODE_DOC_INLINE_TOKENS = 2000
+/** Passages retrieved per question from documents attached to a code chat. */
+const CODE_DOC_TOP_K = 4
+
+/**
  * Prompt for a code chat: same shape as buildPrompt, but grounded in the
  * chat's project folder — whole project when small, BM25 top chunks otherwise.
- * The identifier-aware tokenizer makes camelCase/snake_case searchable as-is.
+ * Documents attached to the chat ride along: inlined whole when small,
+ * retrieved passages otherwise. The identifier-aware tokenizer makes
+ * camelCase/snake_case searchable as-is.
  */
-function buildCodePrompt(chat: StoredChat): BuiltPrompt {
+async function buildCodePrompt(chat: StoredChat): Promise<BuiltPrompt> {
   const contextSize = getContextSize() ?? 40960
   const turns = chat.messages.filter((m) => m.role === 'user' || m.role === 'assistant')
   const current = turns[turns.length - 1]
@@ -408,26 +510,98 @@ function buildCodePrompt(chat: StoredChat): BuiltPrompt {
   const root = chat.codeFolder
   let retrieved = false
 
+  // documents attached to this code chat ride along with the code context
+  const docs = chat.documents.filter((d) => d.docId && docInfo(d.docId))
+  let docBlock = ''
+  if (docs.length > 0 && question) {
+    const totalTokens = docs.reduce((n, d) => n + (docInfo(d.docId!)?.totalTokens ?? 0), 0)
+    if (totalTokens <= CODE_DOC_INLINE_TOKENS) {
+      const blocks = docs.map((d) => {
+        const info = docInfo(d.docId!)!
+        const label = info.realPages ? 'p.' : 'part'
+        const pageTexts = docPages(d.docId!)
+        pageTexts.forEach((p, i) =>
+          sources.push({ doc: d.name, section: '', page: i + 1, pageEnd: i + 1, text: p.slice(0, 1200) }),
+        )
+        const pages = pageTexts.map((p, i) => `[${promptName(d.name)}, ${label} ${i + 1}]\n${p}`).join('\n\n')
+        return `Attached document "${promptName(d.name)}" (complete):\n\n${pages}`
+      })
+      docBlock = `${blocks.join('\n\n')}\n\n`
+    } else {
+      const hits = await searchPassages(question, docs.map((d) => d.docId!), CODE_DOC_TOP_K)
+      const nameForDoc = new Map(docs.map((d) => [d.docId!, d.name]))
+      if (hits.length > 0) {
+        const blocks = hits.map((h, i) => {
+          const info = docInfo(h.docId)
+          const label = info?.realPages ? 'p.' : 'part'
+          const pageRef = h.pageEnd > h.page ? `${label} ${h.page}–${h.pageEnd}` : `${label} ${h.page}`
+          const section = h.section ? ` — §${h.section}` : ''
+          return `[D${i + 1}] "${promptName(nameForDoc.get(h.docId) ?? h.doc)}"${section} — ${pageRef}:\n${h.text}`
+        })
+        for (const h of hits) {
+          sources.push({ doc: nameForDoc.get(h.docId) ?? h.doc, section: h.section, page: h.page, pageEnd: h.pageEnd, text: h.text })
+        }
+        docBlock = `Passages from the attached documents, found by searching for this question (the documents contain more than shown):\n\n${blocks.join('\n\n')}\n\n`
+      }
+    }
+  }
+
   if (root && isValidFolder(root) && question) {
     const projectName = path.basename(root)
-    const small = allChunksSmall(root, countTokens, INLINE_MAX_TOKENS)
-    const chunks = small ?? searchCode(root, question, CODE_TOP_K)
-    const header = small
-      ? `The complete code of project "${projectName}":`
-      : `Excerpts from project "${projectName}", found by searching the code for this question (the project contains more than shown):\n\nFile tree:\n${fileTree(root)}\n`
+    // a question must see the CURRENT disk state, exactly as the help promises —
+    // drop the scan cache once here; the calls below then share one fresh scan
+    // (office extraction stays mtime-cached, so this is cheap) (review M-02)
+    invalidateFolder(root)
+    // explorer selection narrows the context to the chosen files; stale entries
+    // (renamed/deleted outside the app) are dropped silently
+    const selection = await filterExisting(root, chat.codeSelection ?? [])
+    let chunks: CodeChunk[]
+    let header: string
+    if (selection.length > 0) {
+      const selChunks = await chunksForFiles(root, selection)
+      const selTokens = selChunks.reduce((n, c) => n + countTokens(c.text), 0)
+      if (selTokens <= INLINE_MAX_TOKENS) {
+        chunks = selChunks
+        header = `The user selected ${selection.length} file(s) of project "${projectName}" — their complete content:`
+      } else {
+        chunks = await searchCode(root, question, CODE_TOP_K, new Set(selection))
+        if (chunks.length === 0) {
+          // the user explicitly chose these files — show their start rather than nothing
+          let used = 0
+          chunks = []
+          for (const c of selChunks) {
+            const cost = countTokens(c.text)
+            if (used + cost > INLINE_MAX_TOKENS) break
+            used += cost
+            chunks.push(c)
+          }
+        }
+        header = `Excerpts from the ${selection.length} selected file(s) of project "${projectName}" (the files contain more than shown):\n\nSelected files:\n${selection.join('\n')}\n`
+      }
+    } else {
+      const small = await allChunksSmall(root, countTokens, INLINE_MAX_TOKENS)
+      chunks = small ?? (await searchCode(root, question, CODE_TOP_K))
+      header = small
+        ? `The complete code of project "${projectName}":`
+        : `Excerpts from project "${projectName}", found by searching the code for this question (the project contains more than shown):\n\nFile tree:\n${await fileTree(root)}\n`
+    }
     if (chunks.length > 0) {
       const blocks = chunks.map((c, i) => `[${i + 1}] "${c.rel}" lines ${c.startLine}–${c.endLine}:\n\`\`\`\n${c.text}\n\`\`\``)
-      content = `${header}\n\n${blocks.join('\n\n')}\n\nQuestion: ${question}`
+      content = `${docBlock}${header}\n\n${blocks.join('\n\n')}\n\nQuestion: ${question}`
       for (const c of chunks) {
         sources.push({ doc: c.rel, section: '', page: c.startLine, pageEnd: c.endLine, text: c.text.slice(0, 1200), unit: 'lines' })
       }
       retrieved = true
     } else {
-      content = `Project "${projectName}" was searched, but no code matched this question.\n\nFile tree:\n${fileTree(root)}\n\nQuestion: ${question}`
+      content = `${docBlock}Project "${projectName}" was searched, but no code matched this question.\n\nFile tree:\n${await fileTree(root)}\n\nQuestion: ${question}`
     }
+  } else if (docBlock && question) {
+    // documents attached but no (valid) project folder yet — answer from them
+    content = `${docBlock}Question: ${question}`
+    retrieved = true
   }
 
-  const messages: ChatMessage[] = [{ role: 'system', content: SYSTEM_PROMPT }, ...history]
+  const messages: ChatMessage[] = [{ role: 'system', content: SYSTEM_PROMPT_CODE }, ...history]
   if (current) messages.push({ role: 'user', content })
   return { messages, sources, retrieved, docNames: root ? [path.basename(root)] : [] }
 }
@@ -456,6 +630,7 @@ app.get(
       loaded: loadedModels(),
       contextSize: getContextSize(),
       pendingEmbeds: pendingEmbeds(),
+      save: saveHealth(),
     })
   }),
 )
@@ -466,7 +641,7 @@ app.post(
     try {
       await unloadAll()
     } catch (e) {
-      throw new HttpError(409, e instanceof Error ? e.message : 'Cannot unload right now')
+      throw new HttpError(409, e instanceof Error ? e.message : tr('Cannot unload right now', 'Freigeben ist gerade nicht möglich'))
     }
     res.json({ loaded: loadedModels() })
   }),
@@ -481,22 +656,27 @@ app.post('/api/warmup', (_req, res) => {
 app.patch(
   '/api/settings',
   wrap((req, res) => {
-    const body = req.body as { model?: unknown; codeModel?: unknown }
+    const body = req.body as { model?: unknown; codeModel?: unknown; modelPrefs?: unknown }
     if (body?.model !== undefined) {
       const model = String(body.model ?? '').trim()
-      if (!model) throw new HttpError(400, 'Model must not be empty')
+      if (!model) throw new HttpError(400, tr('Model must not be empty', 'Das Modell darf nicht leer sein'))
       if (!listModels().includes(model)) {
-        throw new HttpError(400, `Model file "${model}" is not available — pick one of the listed models.`)
+        throw new HttpError(400, tr(`Model file "${model}" is not available — pick one of the listed models.`, `Die Modelldatei "${model}" ist nicht verfügbar — wähle eines der gelisteten Modelle.`))
       }
       settings().model = model
     }
     if (body?.codeModel !== undefined) {
       const codeModel = String(body.codeModel ?? '').trim()
-      if (!codeModel) throw new HttpError(400, 'Code model must not be empty')
+      if (!codeModel) throw new HttpError(400, tr('Code model must not be empty', 'Das Code-Modell darf nicht leer sein'))
       if (!listCodeModels().includes(codeModel)) {
-        throw new HttpError(400, `Code model "${codeModel}" is not available — pick one of the listed models.`)
+        throw new HttpError(400, tr(`Code model "${codeModel}" is not available — pick one of the listed models.`, `Das Code-Modell "${codeModel}" ist nicht verfügbar — wähle eines der gelisteten Modelle.`))
       }
       settings().codeModel = codeModel
+    }
+    if (body?.modelPrefs !== undefined) {
+      // aliases + ranks: presentation only — sanitized, never touching which
+      // file actually gets loaded
+      settings().modelPrefs = sanitizeModelPrefs(body.modelPrefs)
     }
     save()
     res.json({ settings: settings() })
@@ -512,7 +692,7 @@ app.post(
   wrap((req, res) => {
     const body = req.body as { name?: unknown; section?: unknown }
     const name = String(body?.name ?? '').trim()
-    if (!name) throw new HttpError(400, 'Folder name must not be empty')
+    if (!name) throw new HttpError(400, tr('Folder name must not be empty', 'Der Ordnername darf nicht leer sein'))
     const section = SECTIONS.has(body?.section as string) ? (body.section as Section) : 'docs'
     res.json({ folder: createFolder(name.slice(0, 60), section) })
   }),
@@ -522,9 +702,9 @@ app.patch(
   '/api/folders/:id',
   wrap((req, res) => {
     const folder = findFolder(req.params.id)
-    if (!folder) throw new HttpError(404, 'Folder not found')
+    if (!folder) throw new HttpError(404, tr('Folder not found', 'Ordner nicht gefunden'))
     const name = String((req.body as { name?: unknown })?.name ?? '').trim()
-    if (!name) throw new HttpError(400, 'Folder name must not be empty')
+    if (!name) throw new HttpError(400, tr('Folder name must not be empty', 'Der Ordnername darf nicht leer sein'))
     folder.name = name.slice(0, 60)
     save()
     res.json({ folder })
@@ -534,7 +714,7 @@ app.patch(
 app.delete(
   '/api/folders/:id',
   wrap((req, res) => {
-    if (!deleteFolder(req.params.id)) throw new HttpError(404, 'Folder not found')
+    if (!deleteFolder(req.params.id)) throw new HttpError(404, tr('Folder not found', 'Ordner nicht gefunden'))
     res.status(204).end()
   }),
 )
@@ -546,7 +726,7 @@ app.post(
   wrap((req, res) => {
     const body = req.body as { folderId?: string | null; section?: unknown }
     const folderId = body?.folderId ?? null
-    if (folderId && !findFolder(folderId)) throw new HttpError(404, 'Folder not found')
+    if (folderId && !findFolder(folderId)) throw new HttpError(404, tr('Folder not found', 'Ordner nicht gefunden'))
     const section = SECTIONS.has(body?.section as string) ? (body.section as Section) : 'docs'
     res.json({ chat: toPublicChat(createChat(folderId, section)) })
   }),
@@ -559,25 +739,33 @@ app.patch(
     const body = req.body as { title?: unknown; folderId?: string | null }
     if (body.title !== undefined) {
       const title = String(body.title).trim()
-      if (!title) throw new HttpError(400, 'Title must not be empty')
+      if (!title) throw new HttpError(400, tr('Title must not be empty', 'Der Titel darf nicht leer sein'))
       chat.title = title.slice(0, 80)
       chat.updatedAt = Date.now() // a rename is a meaningful update — bubbles to the top
     }
     if (body.folderId !== undefined) {
-      if (body.folderId !== null && !findFolder(body.folderId)) throw new HttpError(404, 'Folder not found')
+      if (body.folderId !== null && !findFolder(body.folderId)) throw new HttpError(404, tr('Folder not found', 'Ordner nicht gefunden'))
       chat.folderId = body.folderId
     }
     const codeFolder = (req.body as { codeFolder?: unknown }).codeFolder
     if (codeFolder !== undefined) {
-      if (chat.section !== 'code') throw new HttpError(400, 'Only code chats can have a project folder')
+      if (chat.section !== 'code') throw new HttpError(400, tr('Only code chats can have a project folder', 'Nur Code-Chats können einen Projektordner haben'))
       if (codeFolder !== null) {
         const p = String(codeFolder)
-        if (!isValidFolder(p)) throw new HttpError(400, 'That path is not an existing folder')
+        if (!isValidFolder(p)) throw new HttpError(400, tr('That path is not an existing folder', 'Dieser Pfad ist kein vorhandener Ordner'))
+        // a different project makes the old file selection meaningless
+        if (chat.codeFolder !== p) chat.codeSelection = null
         chat.codeFolder = p
         if (chat.title === 'New chat') chat.title = path.basename(p)
       } else {
         chat.codeFolder = null
+        chat.codeSelection = null
       }
+    }
+    const codeSelection = (req.body as { codeSelection?: unknown }).codeSelection
+    if (codeSelection !== undefined) {
+      if (chat.section !== 'code') throw new HttpError(400, tr('Only code chats can have a file selection', 'Nur Code-Chats können eine Dateiauswahl haben'))
+      chat.codeSelection = codeSelection === null ? null : sanitizeSelection(codeSelection)
     }
     save()
     res.json({ chat: toPublicChat(chat) })
@@ -585,6 +773,23 @@ app.patch(
 )
 
 // ---------- code section ----------
+
+/** Explorer selections come from the client — keep only harmless relative paths. */
+function sanitizeSelection(input: unknown): string[] {
+  if (!Array.isArray(input)) throw new HttpError(400, tr('codeSelection must be an array of paths', 'codeSelection muss eine Liste von Pfaden sein'))
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const raw of input) {
+    const rel = String(raw)
+    if (!rel || rel.length > 512) continue
+    if (rel.startsWith('/') || rel.includes('..') || rel.includes('\\')) continue
+    if (seen.has(rel)) continue
+    seen.add(rel)
+    out.push(rel)
+    if (out.length >= MAX_CODE_SELECTION) break
+  }
+  return out
+}
 
 app.get(
   '/api/code/browse',
@@ -595,10 +800,107 @@ app.get(
 
 app.get(
   '/api/code/summary',
-  wrap((req, res) => {
+  wrap(async (req, res) => {
     const p = String(req.query.path ?? '')
-    if (!isValidFolder(p)) throw new HttpError(400, 'That path is not an existing folder')
-    res.json(folderSummary(p))
+    if (!isValidFolder(p)) throw new HttpError(400, tr('That path is not an existing folder', 'Dieser Pfad ist kein vorhandener Ordner'))
+    res.json(await folderSummary(p))
+  }),
+)
+
+app.get(
+  '/api/code/files',
+  wrap(async (req, res) => {
+    const p = String(req.query.path ?? '')
+    if (!isValidFolder(p)) throw new HttpError(400, tr('That path is not an existing folder', 'Dieser Pfad ist kein vorhandener Ordner'))
+    // the explorer's Refresh button must actually bypass the 15 s scan cache (review M-02)
+    if (req.query.fresh === '1') invalidateFolder(p)
+    res.json(await listFiles(p))
+  }),
+)
+
+app.get(
+  '/api/code/file',
+  wrap(async (req, res) => {
+    const p = String(req.query.path ?? '')
+    const rel = String(req.query.rel ?? '')
+    if (!isValidFolder(p)) throw new HttpError(400, tr('That path is not an existing folder', 'Dieser Pfad ist kein vorhandener Ordner'))
+    const content = await fileContent(p, rel)
+    if (content === null) throw new HttpError(404, tr('File not found in this project', 'Datei in diesem Projekt nicht gefunden'))
+    res.json({ rel, content })
+  }),
+)
+
+// ---------- code edits: apply model-proposed changes, revert from backup ----------
+
+app.post(
+  '/api/chats/:id/edits',
+  wrap((req, res) => {
+    const chat = mustChat(req.params.id)
+    if (chat.section !== 'code') throw new HttpError(400, tr('Edits are only available in code chats', 'Änderungen gibt es nur in Code-Chats'))
+    const root = chat.codeFolder
+    if (!root || !isValidFolder(root)) throw new HttpError(400, tr('This chat has no valid project folder', 'Dieser Chat hat keinen gültigen Projektordner'))
+    const body = req.body as { messageId?: unknown; apply?: unknown; overwrite?: unknown }
+    const messageId = String(body?.messageId ?? '')
+    const msg = chat.messages.find((m) => m.id === messageId && m.role === 'assistant')
+    if (!msg) throw new HttpError(404, tr('Message not found', 'Nachricht nicht gefunden'))
+    // the server re-parses the stored message — the client never sends file content
+    const all = parseEditBlocks(msg.content)
+    if (all.length === 0) throw new HttpError(400, tr('This message contains no edit blocks', 'Diese Nachricht enthält keine Änderungsblöcke'))
+    const applyIdx = Array.isArray(body.apply)
+      ? [...new Set(body.apply.map(Number).filter((n) => Number.isInteger(n) && n >= 0 && n < all.length))]
+      : all.map((_, i) => i)
+    if (applyIdx.length === 0) throw new HttpError(400, tr('Nothing selected to apply', 'Nichts zum Anwenden ausgewählt'))
+    const overwriteOriginal = new Set(Array.isArray(body.overwrite) ? body.overwrite.map(Number) : [])
+    const selected = applyIdx.map((i) => all[i])
+    // overwrite flags arrive as original block indexes — remap onto the selection
+    const overwrite = new Set<number>()
+    applyIdx.forEach((orig, pos) => {
+      if (overwriteOriginal.has(orig)) overwrite.add(pos)
+    })
+
+    const { backupId, results } = applyProposedEdits(root, chat.id, selected, overwrite)
+    invalidateFolder(root)
+    if (!findChat(chat.id)) throw new HttpError(404, tr('Chat was deleted', 'Der Chat wurde gelöscht'))
+    const applied = results.filter((r) => r.status === 'applied').length
+    const failed = results.length - applied
+    msg.editReport = { backupId, ts: Date.now(), results }
+    pushMessage(chat, {
+      role: 'doc',
+      content: tr(
+        `Applied ${applied} change${applied === 1 ? '' : 's'} to "${path.basename(root)}"${failed ? ` (${failed} failed)` : ''} — backup ${backupId}`,
+        `${applied} Änderung${applied === 1 ? '' : 'en'} auf "${path.basename(root)}" angewendet${failed ? ` (${failed} fehlgeschlagen)` : ''} — Backup ${backupId}`,
+      ),
+    })
+    save()
+    res.json({ chat: toPublicChat(chat), backupId, results })
+  }),
+)
+
+app.post(
+  '/api/chats/:id/edits/revert',
+  wrap((req, res) => {
+    const chat = mustChat(req.params.id)
+    if (chat.section !== 'code') throw new HttpError(400, tr('Edits are only available in code chats', 'Änderungen gibt es nur in Code-Chats'))
+    const backupId = String((req.body as { backupId?: unknown })?.backupId ?? '')
+    let outcome: { restored: number; root: string }
+    try {
+      outcome = revertBackup(chat.id, backupId)
+    } catch (e) {
+      throw new HttpError(400, e instanceof Error ? e.message : tr('Revert failed', 'Rückgängig machen fehlgeschlagen'))
+    }
+    invalidateFolder(outcome.root)
+    for (const m of chat.messages) {
+      if (m.editReport?.backupId === backupId) m.editReport.revertedAt = Date.now()
+    }
+    pushMessage(chat, {
+      role: 'doc',
+      content: tr(
+        `Reverted ${outcome.restored} file${outcome.restored === 1 ? '' : 's'} from backup ${backupId}`,
+        `${outcome.restored} Datei${outcome.restored === 1 ? '' : 'en'} aus Backup ${backupId} wiederhergestellt`,
+      ),
+    })
+    save()
+    res.json({ chat: toPublicChat(chat) })
   }),
 )
 
@@ -607,10 +909,13 @@ app.delete(
   wrap((req, res) => {
     const chat = mustChat(req.params.id)
     const docIds = chat.documents.map((d) => d.docId).filter((id): id is string => !!id)
-    if (!deleteChat(req.params.id)) throw new HttpError(404, 'Chat not found')
+    if (!deleteChat(req.params.id)) throw new HttpError(404, tr('Chat not found', 'Chat nicht gefunden'))
     // free the deleted chat's documents unless another chat still uses them
     const referenced = referencedDocIds()
     for (const docId of docIds) removeDocIfUnreferenced(docId, referenced.has(docId))
+    // deleting a chat also deletes its code-edit backups — they are only
+    // reachable through this chat's Revert buttons (review M-04)
+    removeChatBackups(chat.id)
     res.status(204).end()
   }),
 )
@@ -622,25 +927,27 @@ app.post(
   express.raw({ type: () => true, limit: MAX_UPLOAD }),
   wrap(async (req, res) => {
     const chat = mustChat(req.params.id)
-    // documents belong to the Documents section only — the other sections must
-    // never silently accumulate uploads
-    if (chat.section !== 'docs') throw new HttpError(400, 'Documents can only be attached in the Documents section')
+    // documents attach in the Documents AND Code sections (a spec next to the
+    // code is a real workflow); free chat stays deliberately document-free
+    if (chat.section === 'chat') {
+      throw new HttpError(400, tr('Documents cannot be attached in the Chat section — use Documents or Code', 'Im Chat-Bereich können keine Dokumente angehängt werden — nutze Dokumente oder Code'))
+    }
     if (chat.documents.length >= MAX_DOCS_PER_CHAT) {
       throw new HttpError(
         400,
-        `This chat already has ${MAX_DOCS_PER_CHAT} documents — remove one first or start a new chat.`,
+        tr(`This chat already has ${MAX_DOCS_PER_CHAT} documents — remove one first or start a new chat.`, `Dieser Chat hat bereits ${MAX_DOCS_PER_CHAT} Dokumente — entferne erst eines oder starte einen neuen Chat.`),
       )
     }
     const filename = sanitizeFilename(String(req.query.filename ?? ''))
-    if (!filename) throw new HttpError(400, 'Missing filename')
+    if (!filename) throw new HttpError(400, tr('Missing filename', 'Der Dateiname fehlt'))
     const buf = req.body as Buffer
-    if (!Buffer.isBuffer(buf) || buf.length === 0) throw new HttpError(400, 'Empty file')
+    if (!Buffer.isBuffer(buf) || buf.length === 0) throw new HttpError(400, tr('Empty file', 'Leere Datei'))
 
     const parsed = await parseDocument(filename, buf)
     if (!parsed.text) {
       throw new HttpError(
         422,
-        'No extractable text found in this file. If it is a scanned PDF, OCR is not supported yet.',
+        tr('No extractable text found in this file. If it is a scanned PDF, OCR is not supported yet.', 'Kein extrahierbarer Text in dieser Datei gefunden. Falls es ein gescanntes PDF ist: OCR wird noch nicht unterstützt.'),
       )
     }
 
@@ -653,12 +960,12 @@ app.post(
     if (!findChat(chat.id)) {
       const referenced = referencedDocIds()
       removeDocIfUnreferenced(result.docId, referenced.has(result.docId))
-      throw new HttpError(404, 'Chat was deleted while the document was being read')
+      throw new HttpError(404, tr('Chat was deleted while the document was being read', 'Der Chat wurde gelöscht, während das Dokument gelesen wurde'))
     }
     if (chat.documents.length >= MAX_DOCS_PER_CHAT) {
       const referenced = referencedDocIds()
       removeDocIfUnreferenced(result.docId, referenced.has(result.docId))
-      throw new HttpError(400, `This chat already has ${MAX_DOCS_PER_CHAT} documents — remove one first or start a new chat.`)
+      throw new HttpError(400, tr(`This chat already has ${MAX_DOCS_PER_CHAT} documents — remove one first or start a new chat.`, `Dieser Chat hat bereits ${MAX_DOCS_PER_CHAT} Dokumente — entferne erst eines oder starte einen neuen Chat.`))
     }
     chat.documents.push({
       id: rid(),
@@ -670,13 +977,22 @@ app.post(
       truncated: false,
       uploadedAt: Date.now(),
     })
-    const unit = parsed.realPages ? 'pages' : 'parts'
+    const unit = parsed.realPages
+      ? result.pageCount === 1
+        ? tr('page', 'Seite')
+        : tr('pages', 'Seiten')
+      : result.pageCount === 1
+        ? tr('part', 'Teil')
+        : tr('parts', 'Teile')
     const note = result.existed
-      ? ' — identical content was already indexed, reusing it'
-      : ` — indexed ${result.chunkCount.toLocaleString('en-US')} sections for search`
+      ? tr(' — identical content was already indexed, reusing it', ' — identischer Inhalt war bereits indexiert und wird wiederverwendet')
+      : tr(` — indexed ${result.chunkCount.toLocaleString(trLocale())} sections for search`, ` — ${result.chunkCount.toLocaleString(trLocale())} Abschnitte für die Suche indexiert`)
     pushMessage(chat, {
       role: 'doc',
-      content: `Attached "${filename}" — ${result.pageCount.toLocaleString('en-US')} ${unit}, ${formatChars(parsed.text.length)}${note}`,
+      content: tr(
+        `Attached "${filename}" — ${result.pageCount.toLocaleString(trLocale())} ${unit}, ${formatChars(parsed.text.length)}${note}`,
+        `"${filename}" angehängt — ${result.pageCount.toLocaleString(trLocale())} ${unit}, ${formatChars(parsed.text.length)}${note}`,
+      ),
     })
     if (chat.title === 'New chat') chat.title = filename.replace(/\.[^.]+$/, '')
     save()
@@ -689,9 +1005,9 @@ app.delete(
   wrap((req, res) => {
     const chat = mustChat(req.params.id)
     const doc = chat.documents.find((d) => d.id === req.params.docId)
-    if (!doc) throw new HttpError(404, 'Document not found')
+    if (!doc) throw new HttpError(404, tr('Document not found', 'Dokument nicht gefunden'))
     chat.documents = chat.documents.filter((d) => d.id !== doc.id)
-    pushMessage(chat, { role: 'doc', content: `Removed document "${doc.name}"` })
+    pushMessage(chat, { role: 'doc', content: tr(`Removed document "${doc.name}"`, `Dokument "${doc.name}" entfernt`) })
     if (doc.docId) {
       // drop the index + sidecars only when no other chat still uses this content
       const referenced = getData().chats.some((c) => c.documents.some((d) => d.docId === doc.docId))
@@ -702,6 +1018,17 @@ app.delete(
 )
 
 // ---------- system stats, maintenance, export, help ----------
+
+// dashboard totals walk the whole library/image trees — cache them briefly so
+// opening the Dashboard cannot stall other requests on large galleries (review P-03)
+const dirBytesCache = new Map<string, { at: number; bytes: number }>()
+function dirBytesCached(dir: string): number {
+  const hit = dirBytesCache.get(dir)
+  if (hit && Date.now() - hit.at < 30_000) return hit.bytes
+  const bytes = dirBytes(dir)
+  dirBytesCache.set(dir, { at: Date.now(), bytes })
+  return bytes
+}
 
 function dirBytes(dir: string): number {
   let total = 0
@@ -747,13 +1074,14 @@ app.get(
             return 0
           }
         })(),
-        libraryBytes: dirBytes(path.join(DATA_DIR, 'library')),
-        imagesBytes: dirBytes(IMAGES_DIR),
+        libraryBytes: dirBytesCached(path.join(DATA_DIR, 'library')),
+        imagesBytes: dirBytesCached(IMAGES_DIR),
       },
       images: { count: imagesCount(), generating: isGenerating() },
       library: {
         docs: listDocs(),
         pendingEmbeds: pendingEmbeds(),
+        failedEmbeds: failedEmbeds(),
       },
       chats: {
         count: d.chats.length,
@@ -790,7 +1118,7 @@ app.post(
   wrap((req, res) => {
     const ids = ((req.body as { docIds?: unknown })?.docIds ?? []) as string[]
     if (!Array.isArray(ids) || ids.some((i) => typeof i !== 'string')) {
-      throw new HttpError(400, 'docIds must be a list of ids')
+      throw new HttpError(400, tr('docIds must be a list of ids', 'docIds muss eine Liste von IDs sein'))
     }
     // re-verified server-side: only genuinely unreferenced docs are removed
     const freed = removeOrphans(ids, referencedDocIds())
@@ -836,19 +1164,27 @@ app.get(
   }),
 )
 
+app.post(
+  '/api/maintenance/retry-embeds',
+  wrap((_req, res) => {
+    retryEmbeds()
+    res.json({ pending: pendingEmbeds(), failed: failedEmbeds() })
+  }),
+)
+
 app.get(
   '/api/help',
   wrap((_req, res) => {
     const q = String(_req.query.q ?? '').trim()
-    res.json({ articles: q ? helpSearch(q) : helpList() })
+    res.json({ articles: q ? helpSearch(q, currentLang()) : helpList(currentLang()) })
   }),
 )
 
 app.get(
   '/api/help/:id',
   wrap((req, res) => {
-    const a = helpGet(req.params.id)
-    if (!a) throw new HttpError(404, 'Help article not found')
+    const a = helpGet(req.params.id, currentLang())
+    if (!a) throw new HttpError(404, tr('Help article not found', 'Hilfe-Artikel nicht gefunden'))
     res.json({ article: a })
   }),
 )
@@ -857,17 +1193,17 @@ app.post(
   '/api/help/ask',
   wrap(async (req, res) => {
     const question = String((req.body as { question?: unknown })?.question ?? '').trim()
-    if (!question) throw new HttpError(400, 'Question must not be empty')
+    if (!question) throw new HttpError(400, tr('Question must not be empty', 'Die Frage darf nicht leer sein'))
     if (isGenerating()) {
-      throw new HttpError(409, 'An image is being generated — the help assistant is available again when it finishes.')
+      throw new HttpError(409, tr('An image is being generated — the help assistant is available again when it finishes.', 'Gerade wird ein Bild erzeugt — der Hilfe-Assistent ist danach wieder verfügbar.'))
     }
     const model = settings().model
     try {
       await ensureReady(model)
     } catch (e) {
-      throw new HttpError(503, e instanceof Error ? e.message : 'Model could not be loaded')
+      throw new HttpError(503, e instanceof Error ? e.message : tr('Model could not be loaded', 'Das Modell konnte nicht geladen werden'))
     }
-    const articles = helpPassages(question, 3)
+    const articles = helpPassages(question, currentLang(), 3)
     const context = articles.map((a) => `# ${a.title}\n${a.body}`).join('\n\n')
     // live snapshot so "why is memory marked critical?" gets a real, local answer
     const mem = memoryReport()
@@ -909,7 +1245,7 @@ app.post(
   }),
 )
 
-// ---------- images (generation via local Ollama, macOS-only) ----------
+// ---------- images (generation via bundled stable-diffusion.cpp) ----------
 
 app.get(
   '/api/images/status',
@@ -930,7 +1266,7 @@ app.get(
   wrap((req, res) => {
     // path comes from the manifest, never from the client — no traversal surface
     const file = imageFilePath(req.params.id)
-    if (!file || !fs.existsSync(file)) throw new HttpError(404, 'Image not found')
+    if (!file || !fs.existsSync(file)) throw new HttpError(404, tr('Image not found', 'Bild nicht gefunden'))
     res.setHeader('cache-control', 'private, max-age=31536000, immutable')
     res.sendFile(file)
   }),
@@ -939,7 +1275,7 @@ app.get(
 app.delete(
   '/api/images/:id',
   wrap((req, res) => {
-    if (!deleteImage(req.params.id)) throw new HttpError(404, 'Image not found')
+    if (!deleteImage(req.params.id)) throw new HttpError(404, tr('Image not found', 'Bild nicht gefunden'))
     res.status(204).end()
   }),
 )
@@ -949,8 +1285,8 @@ app.post(
   '/api/images/enhance',
   wrap(async (req, res) => {
     const text = String((req.body as { text?: unknown })?.text ?? '').trim()
-    if (!text) throw new HttpError(400, 'Text must not be empty')
-    if (text.length > MAX_PROMPT_CHARS) throw new HttpError(400, `Text is too long (max ${MAX_PROMPT_CHARS} characters)`)
+    if (!text) throw new HttpError(400, tr('Text must not be empty', 'Der Text darf nicht leer sein'))
+    if (text.length > MAX_PROMPT_CHARS) throw new HttpError(400, tr(`Text is too long (max ${MAX_PROMPT_CHARS} characters)`, `Der Text ist zu lang (max. ${MAX_PROMPT_CHARS} Zeichen)`))
     const gate = canStartGeneration({ chatBusy: isBusy(), imageBusy: isGenerating() })
     if (!gate.ok) throw new HttpError(409, gate.reason!)
     // abort plumbing before the multi-second model load, not after it
@@ -963,7 +1299,7 @@ app.post(
     // Use whatever chat model is already loaded; otherwise the smallest one on
     // disk (a user-selected 18 GB experiment once made this route fail).
     const chatModels = listModels()
-    if (!chatModels.length) throw new HttpError(503, 'No chat model found — one is needed to enhance prompts.')
+    if (!chatModels.length) throw new HttpError(503, tr('No chat model found — one is needed to enhance prompts.', 'Kein Chat-Modell gefunden — zum Verbessern von Prompts wird eines benötigt.'))
     const alreadyLoaded = loadedModels()[0]?.name
     const model =
       alreadyLoaded && chatModels.includes(alreadyLoaded)
@@ -972,7 +1308,7 @@ app.post(
     try {
       await ensureReady(model)
     } catch (e) {
-      throw new HttpError(503, `Prompt enhancement failed: ${e instanceof Error ? e.message : 'model could not be loaded'}`)
+      throw new HttpError(503, `Prompt enhancement failed: ${e instanceof Error ? e.message : tr('model could not be loaded', 'das Modell konnte nicht geladen werden')}`)
     }
     if (ac.signal.aborted) return
     const messages: ChatMessage[] = [
@@ -994,7 +1330,7 @@ app.post(
       }
       prompt = scrubThinking(out).replace(/\s+/g, ' ').trim()
     }
-    if (!prompt) throw new HttpError(502, 'The model returned no usable prompt — try again.')
+    if (!prompt) throw new HttpError(502, tr('The model returned no usable prompt — try again.', 'Das Modell hat keinen brauchbaren Prompt geliefert — versuch es erneut.'))
     res.json({ prompt: prompt.slice(0, MAX_PROMPT_CHARS) })
   }),
 )
@@ -1012,16 +1348,16 @@ app.post(
     }
     const model = String(body?.model ?? '').trim()
     const prompt = String(body?.prompt ?? '').trim()
-    if (!prompt) throw new HttpError(400, 'Prompt must not be empty')
-    if (prompt.length > MAX_PROMPT_CHARS) throw new HttpError(400, `Prompt is too long (max ${MAX_PROMPT_CHARS} characters)`)
+    if (!prompt) throw new HttpError(400, tr('Prompt must not be empty', 'Der Prompt darf nicht leer sein'))
+    if (prompt.length > MAX_PROMPT_CHARS) throw new HttpError(400, tr(`Prompt is too long (max ${MAX_PROMPT_CHARS} characters)`, `Der Prompt ist zu lang (max. ${MAX_PROMPT_CHARS} Zeichen)`))
     const width = Number(body?.width ?? 1024)
     const height = Number(body?.height ?? 1024)
     if (!ALLOWED_DIMENSIONS.includes(width) || !ALLOWED_DIMENSIONS.includes(height)) {
-      throw new HttpError(400, `Width and height must be one of: ${ALLOWED_DIMENSIONS.join(', ')}`)
+      throw new HttpError(400, tr(`Width and height must be one of: ${ALLOWED_DIMENSIONS.join(', ')}`, `Breite und Höhe müssen einer dieser Werte sein: ${ALLOWED_DIMENSIONS.join(', ')}`))
     }
     const steps = Number(body?.steps ?? 0)
     if (!Number.isInteger(steps) || steps < 0 || steps > MAX_STEPS) {
-      throw new HttpError(400, `Steps must be 0 (model default) to ${MAX_STEPS}`)
+      throw new HttpError(400, tr(`Steps must be 0 (model default) to ${MAX_STEPS}`, `Schritte: 0 (Modellstandard) bis ${MAX_STEPS}`))
     }
     const seedRaw = body?.seed
     const seed =
@@ -1029,7 +1365,7 @@ app.post(
         ? Math.floor(Math.random() * 0x7fffffff)
         : Number(seedRaw)
     if (!Number.isInteger(seed) || seed < 0 || seed > 0x7fffffff) {
-      throw new HttpError(400, 'Seed must be a whole number between 0 and 2147483647')
+      throw new HttpError(400, tr('Seed must be a whole number between 0 and 2147483647', 'Der Seed muss eine ganze Zahl zwischen 0 und 2147483647 sein'))
     }
 
     // abort plumbing FIRST: a client that disconnects during the probe or the
@@ -1043,16 +1379,16 @@ app.post(
 
     // the backend must actually offer this model — no free-form tag pass-through
     const backend = await probeBackend()
-    if (!backend.available) throw new HttpError(503, 'No local image backend found — see the Images section for setup.')
+    if (!backend.available) throw new HttpError(503, tr('No local image backend found — see the Images section for setup.', 'Keine lokale Bild-Engine gefunden — der Bilder-Bereich erklärt die Einrichtung.'))
     if (!backend.models.some((m) => m.tag === model)) {
-      throw new HttpError(400, 'Unknown image model — pick one from the list.')
+      throw new HttpError(400, tr('Unknown image model — pick one from the list.', 'Unbekanntes Bildmodell — wähle eines aus der Liste.'))
     }
 
     const gate = canStartGeneration({ chatBusy: isBusy(), imageBusy: isGenerating() })
     if (!gate.ok) throw new HttpError(409, gate.reason!)
     const mem = memoryReport()
     if (mem.status === 'critical') {
-      throw new HttpError(409, 'Memory is critically low — close something or free memory first (see Dashboard).')
+      throw new HttpError(409, tr('Memory is critically low — close something or free memory first (see Dashboard).', 'Der Speicher ist kritisch knapp — schließe etwas oder gib erst Speicher frei (siehe Dashboard).'))
     }
 
     // Take the slot SYNCHRONOUSLY before any further await: from here on, every
@@ -1062,7 +1398,7 @@ app.post(
     try {
       release = reserveGeneration()
     } catch (e) {
-      throw new HttpError(409, e instanceof Error ? e.message : 'An image is already being generated.')
+      throw new HttpError(409, e instanceof Error ? e.message : tr('An image is already being generated.', 'Es wird bereits ein Bild erzeugt.'))
     }
     try {
       // one-model rule: the chat model leaves memory before the image model
@@ -1071,7 +1407,7 @@ app.post(
       try {
         await unloadAll()
       } catch (e) {
-        throw new HttpError(409, e instanceof Error ? e.message : 'Could not free the chat model')
+        throw new HttpError(409, e instanceof Error ? e.message : tr('Could not free the chat model', 'Das Chat-Modell konnte nicht freigegeben werden'))
       }
 
       res.setHeader('content-type', 'application/x-ndjson')
@@ -1114,17 +1450,17 @@ app.post(
     const chat = mustChat(req.params.id)
     const body = req.body as { question?: unknown }
     const question = String(body?.question ?? '').trim()
-    if (!question) throw new HttpError(400, 'Question must not be empty')
+    if (!question) throw new HttpError(400, tr('Question must not be empty', 'Die Frage darf nicht leer sein'))
     // behavior follows the chat's OWN section, not a client hint — a chat can
     // never change character by being asked from the wrong screen
     const forceChat = chat.section === 'chat'
     // code chats are answered by the code model, everything else by the chat model
     const model = chat.section === 'code' ? (settings().codeModel ?? '') : settings().model
     if (chat.section === 'code' && !listCodeModels().includes(model)) {
-      throw new HttpError(503, 'No code model found — put a .gguf file into models/coding/ and pick it top right.')
+      throw new HttpError(503, tr('No code model found — put a .gguf file into models/coding/ and pick it top right.', 'Kein Code-Modell gefunden — lege eine .gguf-Datei in models/coding/ und wähle sie oben rechts.'))
     }
     if (isGenerating()) {
-      throw new HttpError(409, 'An image is being generated — the chat model is free again when it finishes.')
+      throw new HttpError(409, tr('An image is being generated — the chat model is free again when it finishes.', 'Gerade wird ein Bild erzeugt — das Chat-Modell ist danach wieder frei.'))
     }
 
     // load the model first: failures surface as clean HTTP errors before any
@@ -1132,11 +1468,11 @@ app.post(
     try {
       await ensureReady(model)
     } catch (e) {
-      throw new HttpError(503, e instanceof Error ? e.message : 'Model could not be loaded')
+      throw new HttpError(503, e instanceof Error ? e.message : tr('Model could not be loaded', 'Das Modell konnte nicht geladen werden'))
     }
     // model loading can take seconds — the chat may have been deleted meanwhile,
     // and writing to the detached object would fake a successful, unpersisted answer
-    if (!findChat(chat.id)) throw new HttpError(404, 'Chat was deleted')
+    if (!findChat(chat.id)) throw new HttpError(404, tr('Chat was deleted', 'Der Chat wurde gelöscht'))
 
     const userMsg = pushMessage(chat, { role: 'user', content: question })
     if (chat.title === 'New chat') {
@@ -1152,8 +1488,24 @@ app.post(
       if (!res.writableEnded) ac.abort()
     })
 
-    const { messages: promptMessages, sources, retrieved, docNames } =
-      chat.section === 'code' ? buildCodePrompt(chat) : await buildPrompt(chat, forceChat)
+    // prompt construction sits INSIDE the rollback scope: an unexpected failure
+    // here must not leave an answerless question in history (review L-08) — and
+    // with NDJSON headers already sent, the error must go out as a stream event
+    let built: BuiltPrompt
+    try {
+      built = chat.section === 'code' ? await buildCodePrompt(chat) : await buildPrompt(chat, forceChat)
+    } catch (e) {
+      chat.messages = chat.messages.filter((m) => m.id !== userMsg.id)
+      save()
+      try {
+        res.write(JSON.stringify({ error: e instanceof Error ? e.message : String(e) }) + '\n')
+        res.end()
+      } catch {
+        /* socket already gone */
+      }
+      return
+    }
+    const { messages: promptMessages, sources, retrieved, docNames } = built
     // sources go out first so the client can show them while the answer streams
     res.write(JSON.stringify({ sources }) + '\n')
 
@@ -1192,16 +1544,20 @@ app.post(
         totalMs: Date.now() - t0,
       })
       const finalText = scrubThinking(acc)
+      let storedId: string | undefined
       if (finalText) {
         // store the text exactly as generated (scrubbed only for display) so the
         // next turn's replayed history matches the evaluated tokens byte-for-byte
-        pushMessage(chat, { role: 'assistant', content: acc, model, ...extras() })
+        storedId = pushMessage(chat, { role: 'assistant', content: acc, model, ...extras() }).id
       } else {
         // model produced nothing usable — roll the question back
         chat.messages = chat.messages.filter((m) => m.id !== userMsg.id)
         save()
       }
-      res.write(JSON.stringify({ done: true }) + '\n')
+      // the client must adopt THIS id, or Apply on a fresh edit proposal sends a
+      // synthetic id the server does not know (review H-01); the model name makes
+      // the answer label authoritative (code chats answer with the code model)
+      res.write(JSON.stringify({ done: true, messageId: storedId, model }) + '\n')
       res.end()
     } catch (e) {
       if (ac.signal.aborted) {
@@ -1223,8 +1579,9 @@ app.post(
       }
       // real error: keep partial output if any, otherwise roll back the question so the user can retry cleanly
       const partialText = scrubThinking(acc)
+      let storedId: string | undefined
       if (partialText) {
-        pushMessage(chat, { role: 'assistant', content: acc, model, stopped: true, ...extras() })
+        storedId = pushMessage(chat, { role: 'assistant', content: acc, model, stopped: true, ...extras() }).id
       } else {
         chat.messages = chat.messages.filter((m) => m.id !== userMsg.id)
         save()
@@ -1233,7 +1590,7 @@ app.post(
       recordQuestion({ retrieved, docNames: [], ttftMs: 0, totalMs: Date.now() - t0, error: true })
       const msg = e instanceof Error ? e.message : String(e)
       try {
-        res.write(JSON.stringify({ error: msg }) + '\n')
+        res.write(JSON.stringify({ error: msg, messageId: storedId, model }) + '\n')
         res.end()
       } catch {
         /* socket already gone */

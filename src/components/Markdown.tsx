@@ -1,9 +1,37 @@
 import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+import { highlightCode } from '../lib/highlight'
 
 const EXTERNAL_LINK = /^https?:\/\//i
 
 const components: Components = {
+  // Fenced code blocks get offline syntax highlighting; the declared fence
+  // language wins, small unlabeled blocks are auto-detected, everything else
+  // stays plain. highlight.js escapes the content itself, so the innerHTML is
+  // safe. Inline code and unhighlightable blocks keep the default rendering.
+  code: ({ className, children, ...rest }) => {
+    const raw = String(children ?? '')
+    const lang = /language-([\w+#.-]+)/.exec(className ?? '')?.[1]
+    const isBlock = !!lang || raw.includes('\n')
+    if (isBlock) {
+      const lit = highlightCode(raw.replace(/\n$/, ''), lang)
+      if (lit) {
+        return (
+          <code
+            {...rest}
+            className={`${className ?? ''} hljs`}
+            // eslint-disable-next-line react/no-danger
+            dangerouslySetInnerHTML={{ __html: lit.html }}
+          />
+        )
+      }
+    }
+    return (
+      <code {...rest} className={className}>
+        {children}
+      </code>
+    )
+  },
   // A remote image is fetched the moment it renders, which would be the one way
   // model output could reach the network. Documents are untrusted input, so this
   // is never rendered as an <img> — the app must stay offline.
